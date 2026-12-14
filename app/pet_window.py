@@ -38,6 +38,7 @@ from .radio import RadioPlayer
 from .reminders import format_delay_ru, is_reminder_without_time, parse_schedule
 from .settings_dialog import SettingsDialog
 from .tts import TTSQueue
+from .vpn_ui import VpnService
 from .stt import SpeechWorker
 from .live2d_widget import Live2DWidget, check_live2d_model, webengine_available
 
@@ -700,6 +701,10 @@ class PetWindow(QWidget):
         self._live2d_enabled = False
         self._live2d_problem = ""
         self._tts = TTSQueue(self.models_tts_dir)
+        # VPN (sing-box): служба живёт всё время работы программы
+        self.vpn_service = VpnService(self.cfg, self.app_dir)
+        self._vpn_reply_source = ""
+        self.vpn_service.status_changed.connect(self._on_vpn_status)
 
         self._init_ui()
         self._init_tray()
@@ -713,6 +718,7 @@ class PetWindow(QWidget):
 
         # приветствие
         QTimer.singleShot(800, self._greet)
+        QTimer.singleShot(1500, self._vpn_autostart)
 
     # --- UI ---
     def _display_size(self) -> int:
@@ -1018,6 +1024,12 @@ class PetWindow(QWidget):
         act_internet.triggered.connect(self.toggle_internet)
         self._act_internet = act_internet
         menu.addAction(act_internet)
+
+        act_vpn = QAction("🛡 VPN: выключен", self)
+        act_vpn.setCheckable(True)
+        act_vpn.triggered.connect(lambda checked: self.toggle_vpn())
+        self._act_vpn = act_vpn
+        menu.addAction(act_vpn)
 
         menu.addSeparator()
         act_quit = QAction("Выход", self)
@@ -1569,6 +1581,20 @@ class PetWindow(QWidget):
         if cmd is None:
             return False
 
+        if cmd.kind in ("vpn_on", "vpn_off", "vpn_status"):
+            if cmd.kind == "vpn_on":
+                reply = self.vpn_service.connect_vpn()
+            elif cmd.kind == "vpn_off":
+                reply = self.vpn_service.disconnect_vpn()
+            else:
+                reply = self.vpn_service.status_text()
+                if self.vpn_service.is_running():
+                    self.vpn_service.check()
+            if self.vpn_service.busy:
+                self._vpn_reply_source = source  # итог сообщим, когда VPN переключится
+            self._internet_reply(reply, source)
+            return True
+
         if cmd.kind == "internet_status":
             self._internet_reply(
                 actions.reply_internet_status(is_internet_enabled(self.cfg)), source
@@ -1804,6 +1830,9 @@ class PetWindow(QWidget):
             if is_internet_enabled(self.cfg)
             else "🌐 Интернет: выключен — включить"
         )
+        a_vpn = menu.addAction(
+            "🛡 VPN: включён — выключить" if self.vpn_service.is_running() else "🛡 VPN: выключен — включить"
+        )
         menu.addSeparator()
         a_mute = menu.addAction("🔇 Замолчать") if self.is_speaking() else None
         a3 = menu.addAction("👋 Сказать что-нибудь")
@@ -1834,6 +1863,8 @@ class PetWindow(QWidget):
             self.open_settings()
         elif chosen == a_net:
             self.toggle_internet()
+        elif chosen == a_vpn:
+            self.toggle_vpn()
         elif a_mute is not None and chosen == a_mute:
             self.stop_speaking()
         elif chosen == a3:
@@ -1957,6 +1988,30 @@ class PetWindow(QWidget):
             self._setup_live2d(initial=False)
             self.show_bubble("Настройки сохранены.")
 
+    # --- VPN ---
+    def toggle_vpn(self):
+        text = self.vpn_service.disconnect_vpn() if self.vpn_service.is_running() else self.vpn_service.connect_vpn()
+        if self.vpn_service.busy:
+            self._vpn_reply_source = "bubble"
+        self.show_bubble(text, seconds=6)
+
+    def _on_vpn_status(self, text: str, running: bool):
+        if hasattr(self, "_act_vpn"):
+            self._act_vpn.setChecked(running)
+            self._act_vpn.setText("🛡 VPN: включён" if running else "🛡 VPN: выключен")
+        self.tray.setToolTip("Моё-АИ (RU) — Мона" + (" · 🛡 VPN" if running else ""))
+        src, self._vpn_reply_source = self._vpn_reply_source, ""
+        if src in ("chat", "voice"):  # пользователь сам просил — сообщаем итог
+            self._internet_reply(text, src)
+        elif src:
+            self.show_bubble(text, seconds=8)
+
+    def _vpn_autostart(self):
+        if bool(self.cfg.get("vpn", "autostart", default=False)) and self.vpn_service.selected_server():
+            self.vpn_service.connect_vpn()
+            if self.vpn_service.busy:
+                self._vpn_reply_source = "bubble"
+
     def clear_history(self):
         if self._chat_dialog is not None:
             self._chat_dialog.clear_history()
@@ -1994,6 +2049,7 @@ class PetWindow(QWidget):
             self._radio.stop()
         self.stop_voice_mode()
         self._tts.stop()
+        self.vpn_service.shutdown()
         if self._live2d:
             self._live2d.stop_talking()
         self.cfg.set(int(self.x()), "ui", "start_x")

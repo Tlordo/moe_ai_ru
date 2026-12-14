@@ -28,6 +28,7 @@ from .tts_catalog import (
 from .tts import list_sapi_voices
 from .tts_status import detect_tts_status, STATE_OK, STATE_PARTIAL, STATE_MISSING, STATE_ERROR
 from .live2d_widget import list_live2d_models
+from .vpn_ui import VpnTab
 
 
 class SettingsDialog(QDialog):
@@ -55,6 +56,8 @@ class SettingsDialog(QDialog):
         self._build_live2d_tab()
         self._build_ui_tab()
         self._build_internet_tab()
+        self.vpn_tab = VpnTab(cfg, getattr(parent, "vpn_service", None))
+        self.tabs.addTab(self.vpn_tab, "🛡 VPN")
         self._build_memory_tab()
 
         # кнопки
@@ -1608,6 +1611,7 @@ class SettingsDialog(QDialog):
         self.cfg.set(int(self.internet_radio_volume.value()), "internet", "radio_volume")
 
         # Memory
+        self.vpn_tab.save_to_cfg()
         self.cfg.set(int(self.max_history.value()), "memory", "max_history_messages")
         self.cfg.set(int(self.max_context.value()), "memory", "max_context_messages")
 

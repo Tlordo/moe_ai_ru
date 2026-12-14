@@ -5,6 +5,7 @@
 #   python\       — портативный Python 3.12 (официальный embed-архив с python.org)
 #   lib\          — пакеты Python из PyPI (PySide6, requests, vosk, sounddevice, numpy)
 #   tools\llama\  — движок llama.cpp (последний релиз ggml-org/llama.cpp для Windows)
+#   tools\sing-box\ — VPN-клиент sing-box (последний релиз SagerNet/sing-box для Windows)
 #
 # Запуск: install.cmd  (или: powershell -ExecutionPolicy Bypass -File tools\install.ps1)
 # Повторный запуск безопасен: уже установленное и рабочее не перекачивается.
@@ -25,6 +26,7 @@ $PyDir = Join-Path $AppDir "python"
 $PyExe = Join-Path $PyDir "python.exe"
 $LibDir = Join-Path $AppDir "lib"
 $LlamaDir = Join-Path $AppDir "tools\llama"
+$SingBoxDir = Join-Path $AppDir "tools\sing-box"
 $Req = Join-Path $AppDir "requirements.txt"
 $TmpDir = Join-Path $AppDir "data\tmp\install"
 
@@ -113,11 +115,19 @@ Write-Step "Пакеты Python (PySide6, requests, vosk, sounddevice, numpy) ->
 if (-not $Force -and (Test-Lib)) {
     Write-Ok "уже установлены"
 } else {
-    if (Test-Path $LibDir) { Remove-Item -Recurse -Force $LibDir }
+    # Старую папку сначала переименовываем: если Мона запущена и держит файлы,
+    # переименование не пройдёт и мы ничего не испортим.
+    $OldLib = "$LibDir.old"
+    if (Test-Path $OldLib) { Remove-Item -Recurse -Force $OldLib -ErrorAction SilentlyContinue }
+    if (Test-Path $LibDir) {
+        try { Rename-Item -LiteralPath $LibDir -NewName (Split-Path $OldLib -Leaf) -ErrorAction Stop }
+        catch { throw "Папка lib занята: закройте Мону (значок в трее → Выход) и запустите установку снова." }
+    }
     $env:PIP_CACHE_DIR = Join-Path $AppDir "data\cache\pip"
     $rc = Invoke-Native $PyExe @("-m", "pip", "install", "--no-warn-script-location", "--disable-pip-version-check", "--no-build-isolation", "--target", $LibDir, "-r", $Req)
     if ($rc -ne 0) { throw "pip не смог установить пакеты." }
     if (-not (Test-Lib)) { throw "Пакеты установлены, но не импортируются." }
+    Remove-Item -Recurse -Force $OldLib -ErrorAction SilentlyContinue
     Write-Ok "готово"
 }
 
@@ -148,6 +158,29 @@ if ($SkipLlama) {
         if (-not (Test-Llama)) { throw "llama-server.exe не запускается." }
         Write-Ok "готово ($($rel.tag_name))"
     }
+}
+
+# --- 5. sing-box (VPN) ---------------------------------------------------------
+Write-Step "VPN-клиент sing-box -> tools\sing-box\"
+$sbExe = Join-Path $SingBoxDir "sing-box.exe"
+if (-not $Force -and (Test-Path $sbExe) -and ((Invoke-Native $sbExe @("version") -Quiet) -eq 0)) {
+    Write-Ok "уже установлен"
+} else {
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/SagerNet/sing-box/releases/latest" -Headers @{ "User-Agent" = "moe-ai-ru-installer" }
+    $asset = $rel.assets | Where-Object { $_.name -match "^sing-box-[\d.]+-windows-amd64\.zip$" } | Select-Object -First 1
+    if (-not $asset) { throw "В релизе sing-box $($rel.tag_name) нет сборки windows-amd64." }
+    $zip = Join-Path $TmpDir $asset.name
+    Get-File $asset.browser_download_url $zip
+    $unz = Join-Path $TmpDir "sing-box"
+    if (Test-Path $unz) { Remove-Item -Recurse -Force $unz }
+    Expand-Archive -Path $zip -DestinationPath $unz -Force
+    $found = Get-ChildItem $unz -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+    if (-not $found) { throw "В архиве sing-box нет sing-box.exe." }
+    if (Test-Path $SingBoxDir) { Remove-Item -Recurse -Force $SingBoxDir }
+    New-Item -ItemType Directory -Force $SingBoxDir | Out-Null
+    Get-ChildItem $found.DirectoryName | Copy-Item -Destination $SingBoxDir
+    if ((Invoke-Native $sbExe @("version") -Quiet) -ne 0) { throw "sing-box.exe не запускается." }
+    Write-Ok "готово ($($rel.tag_name))"
 }
 
 Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue

@@ -62,5 +62,14 @@
   "live2d": {
     "enabled": true,
     "model_dir": "models/live2d/mao 1"
+  },
+  "vpn": {
+    "links": [],
+    "subscription": "",
+    "selected": 0,
+    "mode": "proxy",
+    "ru_direct": true,
+    "autostart": false,
+    "port": 10808
   }
 }

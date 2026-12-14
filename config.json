@@ -29,10 +29,10 @@
     "always_on_top": true,
     "sprite_size": 220,
     "bubble_width": 320,
-    "start_x": 1661,
-    "start_y": 708,
+    "start_x": 1570,
+    "start_y": 449,
     "show_bubble_seconds": 12,
-    "zoom": 1.863
+    "zoom": 3.0
   },
   "memory": {
     "max_history_messages": 40,
@@ -55,12 +55,12 @@
     "emotion_seconds": 12,
     "allow_movement": true
   },
-  "app": {
-    "name": "Моё-АИ (RU)",
-    "version": "2.1.0"
-  },
   "live2d": {
     "enabled": true,
     "model_dir": "models\\live2d\\mao 1"
+  },
+  "app": {
+    "name": "Моё-АИ (RU)",
+    "version": "2.2.0"
   }
 }

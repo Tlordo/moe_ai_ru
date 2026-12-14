@@ -117,11 +117,23 @@ def is_stop_speaking_command(text: str) -> bool:
     return bool(_STOP_SPEAKING_RE.match(_norm(text)))
 
 
+_VPN_WORD = r"(?:впн|vpn|в п н|ви пи эн)"
+
+
 def parse_local_command(text: str) -> Optional[LocalCommand]:
     """Разобрать интернет-команду. None — если это обычная фраза для LLM."""
     t = _norm(text)
     if not t:
         return None
+
+    # --- VPN ---
+    if re.search(rf"\b{_VPN_WORD}\b", t):
+        if re.search(rf"\b{_DISABLE_VERB}\b|\bстоп\b", t):
+            return LocalCommand("vpn_off")
+        if re.search(rf"(?<!не )\b(?:{_ENABLE_VERB}|запуст\w*|подключ\w*)\b", t):
+            return LocalCommand("vpn_on")
+        if re.search(r"\b(?:статус|работает|включен|включена|какой ip|ip|айпи|состояние)\b", t) or t.endswith("?"):
+            return LocalCommand("vpn_status")
 
     # --- статус интернета (проверяем раньше включения: «интернет включен?») ---
     if re.search(rf"(?:статус|состояние|как дела с|что с|работает ли|доступен ли|"

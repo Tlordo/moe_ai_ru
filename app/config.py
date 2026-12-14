@@ -93,6 +93,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # Разрешить модели физически перемещать персонажа по экрану
         "allow_movement": True,
     },
+    "vpn": {
+        # Ключи vless:// vmess:// trojan:// ss:// hysteria2:// tuic:// — по одному на элемент
+        "links": [],
+        "subscription": "",
+        "selected": 0,
+        # proxy — системный прокси; tun — весь компьютер (нужны права администратора)
+        "mode": "proxy",
+        "ru_direct": True,
+        "autostart": False,
+        "port": 10808,
+    },
     "live2d": {
         # Live2D-модель вместо спрайта (нужен PySide6-WebEngine)
         "enabled": True,
