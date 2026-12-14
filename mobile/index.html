@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Мона — ИИ-компаньон</title>
+<meta name="description" content="Мона — ИИ-собеседница, которая работает прямо в телефоне: нейросеть, голос, Live2D-персонаж и напоминания без сервера.">
+<meta name="theme-color" content="#17132b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Мона">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<main id="app">
+  <header class="bar">
+    <div class="who">
+      <span class="name">Мона</span>
+      <span class="state" id="state">загрузка…</span>
+    </div>
+    <button class="icon" id="btnReminders" aria-label="Напоминания" title="Напоминания">
+      <svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8a2.5 2.5 0 0 0 2.4 2Zm7-6V11a7 7 0 0 0-5.5-6.8V3.5a1.5 1.5 0 0 0-3 0v.7A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z"/></svg>
+      <span class="badge" id="remBadge" hidden></span>
+    </button>
+    <button class="icon" id="btnSettings" aria-label="Настройки" title="Настройки">
+      <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.6 7.6 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.6 7.6 0 0 0 1.7-1l2.5 1 2-3.5ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>
+    </button>
+  </header>
+
+  <section class="stage" id="stage">
+    <iframe id="live2d" title="Мона" tabindex="-1" hidden></iframe>
+    <img id="sprite" src="icons/mona.png" alt="" hidden>
+    <div class="bubble" id="bubble" hidden></div>
+  </section>
+
+  <section class="chat">
+    <ol class="log" id="log" aria-live="polite"></ol>
+    <form class="input" id="form">
+      <button type="button" class="mic" id="btnMic" aria-label="Говорить голосом" title="Голосовой разговор">
+        <svg viewBox="0 0 24 24"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a6 6 0 0 1-12 0H4.3a7.7 7.7 0 0 0 6.9 7.6V22h1.6v-2.9a7.7 7.7 0 0 0 6.9-7.6Z"/></svg>
+      </button>
+      <textarea id="text" rows="1" placeholder="Напишите Моне…" enterkeyhint="send" autocomplete="off"></textarea>
+      <button type="submit" class="send" id="btnSend" aria-label="Отправить">
+        <svg viewBox="0 0 24 24"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2Z"/></svg>
+      </button>
+      <button type="button" class="send stop" id="btnStop" aria-label="Остановить" hidden>
+        <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+    </form>
+  </section>
+</main>
+
+<!-- первый запуск: выбор и скачивание модели -->
+<section class="sheet full" id="setup" hidden>
+  <div class="setup">
+    <img src="icons/mona.png" alt="" class="hero">
+    <h1>Привет! Я Мона.</h1>
+    <p class="lead">Я живу прямо в телефоне: нейросеть работает без сервера и без интернета. Нужно один раз скачать «мозг», лучше по Wi‑Fi.</p>
+    <div class="models" id="modelList"></div>
+    <button class="primary" id="btnDownload">Скачать и начать</button>
+    <label class="filepick">или выбрать свой файл .gguf
+      <input type="file" id="fileModel" accept=".gguf,application/octet-stream">
+    </label>
+    <div class="progress" id="progress" hidden>
+      <div class="track"><div class="fill" id="progFill"></div></div>
+      <p id="progText"></p>
+    </div>
+    <p class="err" id="setupErr" hidden></p>
+  </div>
+</section>
+
+<!-- настройки -->
+<section class="sheet" id="settings" hidden>
+  <div class="panel">
+    <header><h2>Настройки</h2><button class="close" data-close>Готово</button></header>
+
+    <h3>Нейросеть</h3>
+    <p class="hint" id="modelInfo"></p>
+    <button class="secondary" id="btnChangeModel">Сменить модель</button>
+    <label class="row"><span>Видеочип (WebGPU)<small>Быстрее на некоторых телефонах, но может работать нестабильно</small></span><input type="checkbox" id="optGpu"></label>
+    <label class="row col"><span>Характер Моны</span><textarea id="optPrompt" rows="4"></textarea></label>
+
+    <h3>Голос</h3>
+    <label class="row"><span>Озвучивать ответы</span><input type="checkbox" id="optTts"></label>
+    <label class="row"><span>Голос</span><select id="optVoice"></select></label>
+    <label class="row"><span>Скорость</span><input type="range" id="optRate" min="0.6" max="1.6" step="0.1"></label>
+    <label class="row"><span>Тон</span><input type="range" id="optPitch" min="0.6" max="1.8" step="0.05"></label>
+    <button class="secondary" id="btnTestVoice">Проверить голос</button>
+
+    <h3>Внешний вид</h3>
+    <label class="row"><span>Live2D-персонаж<small>Выключите, если телефон греется</small></span><input type="checkbox" id="optLive2d"></label>
+    <label class="row"><span>Поисковик</span><select id="optEngine"><option value="yandex">Яндекс</option><option value="google">Google</option><option value="bing">Bing</option></select></label>
+
+    <h3>Данные</h3>
+    <button class="secondary" id="btnClear">Очистить историю разговора</button>
+    <button class="danger" id="btnDeleteModel">Удалить скачанную модель</button>
+    <p class="hint" id="storageInfo"></p>
+    <p class="hint">Всё хранится только в этом телефоне. Нейросеть, история и напоминания никуда не отправляются. Распознавание речи браузер может выполнять через свой сервис.</p>
+  </div>
+</section>
+
+<!-- напоминания -->
+<section class="sheet" id="reminders" hidden>
+  <div class="panel">
+    <header><h2>Напоминания</h2><button class="close" data-close>Готово</button></header>
+    <form class="addrem" id="remForm">
+      <input id="remText" placeholder="через 20 минут чай · в 18:00 позвонить маме" enterkeyhint="done" autocomplete="off">
+      <button class="primary small">Добавить</button>
+    </form>
+    <p class="hint" id="remHint"></p>
+    <ul class="rems" id="remList"></ul>
+    <p class="hint">Напоминания срабатывают, пока Мона открыта или свёрнута недавно. Браузер может усыпить её в фоне, поэтому для важных дел лучше будильник телефона.</p>
+  </div>
+</section>
+
+<audio id="radio" preload="none"></audio>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "Мона — ИИ-компаньон",
+  "short_name": "Мона",
+  "description": "ИИ-собеседница, которая работает прямо в телефоне: нейросеть, голос, Live2D и напоминания.",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#17132b",
+  "theme_color": "#17132b",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

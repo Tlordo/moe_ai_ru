@@ -1,0 +1,431 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background: transparent; color-scheme: dark; }
+    #status { display:none; }
+    #canvas { width:100%; height:100%; display:block; }
+    #status { position:fixed; left:8px; top:8px; color:#444; font:12px/1.3 sans-serif;
+              background:rgba(255,255,255,0.75); padding:4px 8px; border-radius:6px; }
+    #err { position:fixed; left:8px; right:8px; bottom:8px; color:#b00; font:12px/1.3 sans-serif;
+           background:rgba(255,255,255,0.9); padding:6px 8px; border-radius:6px; display:none; white-space:pre-wrap; }
+  </style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="status">Загрузка Live2D...</div>
+<div id="err"></div>
+<script src="live2dcubismcore.min.js"></script>
+<script src="pixi.min.js"></script>
+<script src="pixi-live2d-display-cubism4.min.js"></script>
+<script>
+(function(){
+  const errBox = document.getElementById('err');
+  function showErr(msg){ errBox.style.display='block'; errBox.textContent = String(msg); }
+  window.addEventListener('error', e => showErr('JS error: ' + (e.message || e.error)));
+  window.addEventListener('unhandledrejection', e => showErr('Promise error: ' + (e.reason && e.reason.message ? e.reason.message : e.reason)));
+
+  const params = new URLSearchParams(location.search);
+  let modelUrl = params.get('model');
+  const modelB64 = params.get('model_b64');
+  if(!modelUrl && modelB64){
+    try {
+      // base64url -> utf-8 string
+      const b64 = modelB64.replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+      const bin = atob(b64 + pad);
+      const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+      modelUrl = new TextDecoder('utf-8').decode(bytes);
+    } catch(e) {
+      showErr('Не удалось декодировать путь к модели: ' + e);
+      return;
+    }
+  }
+  if(!modelUrl){ showErr('Не указан путь к модели (?model=...)'); return; }
+
+  const canvas = document.getElementById('canvas');
+  const app = new PIXI.Application({
+    view: canvas,
+    autoStart: true,
+    resizeTo: window,
+    backgroundAlpha: 0,
+    antialias: true,
+    transparent: true,
+    // чёткая картинка на экранах телефонов (но не выше 2x — бережём батарею)
+    resolution: Math.min(window.devicePixelRatio || 1, 2),
+    autoDensity: true,
+  });
+
+  let model = null;
+  let currentEmotion = 'idle';
+  let currentMood = 'neutral';
+  let moodViaParams = false;
+  let talking = false;
+  window.__live2d_state = {
+    emotion: null, expression: null, motion: null, gesture: null,
+    mood: null, mood_mode: null, talking: false, mouth: 0
+  };
+
+  function fitModel(){
+    if(!model) return;
+    // Pixi подгоняет холст под окно с задержкой (в следующем кадре), поэтому
+    // сначала принудительно применяем текущий размер окна. app.screen — в CSS-пикселях.
+    try { app.resize(); } catch(e) {}
+    const w = app.screen.width;
+    const h = app.screen.height;
+    if(!w || !h) return;
+
+    // Сбросим трансформации для корректного измерения
+    model.anchor.set(0.5, 0.5);
+    model.scale.set(1);
+    model.position.set(w/2, h/2);
+
+    // Попробуем определить реальный размер
+    let mw = 0, mh = 0;
+    try {
+      const b = model.getBounds();
+      mw = b.width || 0;
+      mh = b.height || 0;
+    } catch(e) {}
+    if(!mw || !mh) {
+      // fallback: размеры canvas модели
+      const c = model.internalModel && model.internalModel.coreModel;
+      mw = (c && (c._modelSize?.width || c.getModelCanvasWidth?.())) || model.width || 1000;
+      mh = (c && (c._modelSize?.height || c.getModelCanvasHeight?.())) || model.height || 1000;
+    }
+
+    const scale = Math.min((w * 0.92) / mw, (h * 0.92) / mh);
+    model.scale.set(scale);
+
+    // Перецентрируем по фактическим bounds после масштаба
+    try {
+      const b2 = model.getBounds();
+      const cx = b2.x + b2.width / 2;
+      const cy = b2.y + b2.height / 2;
+      model.x += (w / 2 - cx);
+      model.y += (h * 0.52 - cy);
+    } catch(e) {
+      model.x = w/2;
+      model.y = h/2;
+    }
+  }
+
+  async function load(){
+    const status = document.getElementById('status');
+    try{
+      status.textContent = 'Загрузка модели...';
+      const { Live2DModel } = PIXI.live2d;
+      model = await Live2DModel.from(modelUrl, { autoInteract: false });
+      app.stage.addChild(model);
+      fitModel();
+      installModelHooks();
+      try { await model.motion('idle'); } catch(e) { /* ignore */ }
+      window.__live2d_ready = true;
+      status.style.display = 'none';
+    } catch(e){
+      console.error(e);
+      status.textContent = 'Ошибка загрузки модели';
+      showErr('Не удалось загрузить модель:\n' + (e && e.message ? e.message : e) + '\n\n' + modelUrl);
+    }
+  }
+
+  // подгонка после изменения размера (с задержкой — размер окна может меняться плавно)
+  let refitTimer = null;
+  window.addEventListener('resize', () => {
+    fitModel();
+    clearTimeout(refitTimer);
+    refitTimer = setTimeout(fitModel, 150);
+  });
+
+  // --- API for Python ---
+  const EMOTION_ORDER = ['neutral','happy','surprised','sad','angry','shy','thinking','talk'];
+
+  // Только осмысленные имена выражений. Безликие "expression1/2/3" и "1/2/3"
+  // не используем: у разных моделей их порядок разный, поэтому для них
+  // эмоция рисуется универсальными параметрами лица (MOOD_PARAMS).
+  const EMOTION_EXPRESSIONS = {
+    neutral:   ['neutral','calm','default','normal'],
+    happy:     ['happy','smile','joy','fun','excited','exp_02'],
+    surprised: ['surprised','surprise','shock','wow','exp_03'],
+    sad:       ['sad','sorrow','cry','exp_04'],
+    angry:     ['angry','anger','mad','exp_05'],
+    shy:       ['shy','blush','embarrassed','exp_06'],
+    thinking:  ['thinking','think','hmm','doubt','exp_07'],
+    talk:      ['talk','speak','exp_08']
+  };
+
+  // Универсальная мимика через стандартные параметры Cubism 4.
+  // Работает на любой модели, даже если у неё нет именованных выражений.
+  const MOOD_PARAMS = {
+    happy:     [['ParamMouthForm',0.9],['ParamEyeLSmile',0.85],['ParamEyeRSmile',0.85],
+                ['ParamBrowLY',0.25],['ParamBrowRY',0.25],['ParamCheek',0.45]],
+    sad:       [['ParamMouthForm',-0.85],['ParamBrowLY',-0.45],['ParamBrowRY',-0.45],
+                ['ParamBrowLAngle',-0.35],['ParamBrowRAngle',-0.35],
+                ['ParamEyeLSmile',0],['ParamEyeRSmile',0]],
+    angry:     [['ParamMouthForm',-0.7],['ParamBrowLY',-0.55],['ParamBrowRY',-0.55],
+                ['ParamBrowLAngle',0.6],['ParamBrowRAngle',0.6],
+                ['ParamEyeLSmile',0],['ParamEyeRSmile',0]],
+    surprised: [['ParamMouthOpenY',0.5],['ParamBrowLY',0.7],['ParamBrowRY',0.7],
+                ['ParamEyeLOpen',1.0],['ParamEyeROpen',1.0],
+                ['ParamEyeLSmile',0],['ParamEyeRSmile',0]],
+    shy:       [['ParamMouthForm',0.4],['ParamCheek',0.9],['ParamBrowLY',0.15],
+                ['ParamBrowRY',0.15],['ParamEyeLSmile',0.45],['ParamEyeRSmile',0.45]],
+    thinking:  [['ParamMouthForm',-0.25],['ParamBrowLY',0.35],['ParamBrowRY',-0.25],
+                ['ParamBrowLAngle',0.3],['ParamBrowRAngle',-0.15],
+                ['ParamEyeBallX',0.5],['ParamEyeBallY',0.35]],
+    talk:      [['ParamMouthForm',0.2]],
+    neutral:   []
+  };
+
+  const EMOTION_MOTIONS = {
+    neutral:   ['idle','Idle'],
+    happy:     ['happy','smile','Tap','TapBody','Tap@Body','Flick','main_2'],
+    surprised: ['surprised','Jump','Flick','TapBody'],
+    sad:       ['sad','Shake','TapHead'],
+    angry:     ['angry','Shake','TapHead'],
+    shy:       ['shy','Tap','TapBody'],
+    thinking:  ['thinking','Idle'],
+    talk:      ['talk','TapBody','Tap','main_1']
+  };
+
+  const GESTURE_MOTIONS = {
+    nod:   ['nod','Nod','TapHead','tap_head','Tap','TapBody','Tap@Body'],
+    shake: ['shake','Shake','TapHead','tap_head','Tap'],
+    wave:  ['wave','Wave','Flick','FlickRight','FlickLeft','Tap','TapBody','Tap@Body'],
+    tap:   ['tap_body','TapBody','Tap@Body','Tap','touch_body','touch_head'],
+    dance: ['dance','Dance','Flick','FlickUp','FlickLeft','FlickRight','main_2'],
+    jump:  ['jump','Jump','Flick','TapBody'],
+    walk:  ['walk','Walk','Flick','TapBody']
+  };
+
+  function listMotions(){
+    const defs = (model && model.internalModel && model.internalModel.motionManager &&
+                  model.internalModel.motionManager.definitions) || {};
+    return Object.keys(defs).filter(k => k !== undefined && k !== null);
+  }
+
+  function listExpressions(){
+    const exprs = (model && model.internalModel && model.internalModel.settings &&
+                   model.internalModel.settings.expressions) || [];
+    return exprs.map(e => e.Name || e.name).filter(Boolean);
+  }
+
+  function pickByName(names, candidates){
+    for(const c of candidates){
+      const exact = names.find(n => String(n).toLowerCase() === String(c).toLowerCase());
+      if(exact) return exact;
+    }
+    for(const c of candidates){
+      const loose = names.find(n => String(n).toLowerCase().includes(String(c).toLowerCase()));
+      if(loose) return loose;
+    }
+    return null;
+  }
+
+  function resetExpression(){
+    try {
+      const em = model && model.internalModel && model.internalModel.motionManager &&
+                 model.internalModel.motionManager.expressionManager;
+      if(em && typeof em.resetExpression === 'function') em.resetExpression();
+    } catch(e) {}
+  }
+
+  // --- универсальная мимика и речь (стандартные параметры Cubism) ---
+  function setCoreParam(core, id, value){
+    try { core.setParameterValueById(id, value); } catch(e) {}
+  }
+
+  function applyMoodAndMouth(){
+    if(!model) return;
+    const im = model.internalModel;
+    const core = im && im.coreModel;
+    if(!core) return;
+    window.__live2d_state.frames = (window.__live2d_state.frames || 0) + 1;
+    if(moodViaParams){
+      const list = MOOD_PARAMS[currentMood] || [];
+      for(const pair of list) setCoreParam(core, pair[0], pair[1]);
+    }
+    if(talking){
+      // Плавное «открывание рта» без аудиоанализа: два несинхронных синуса.
+      const t = performance.now() / 1000;
+      const amp = 0.55 + 0.45 * Math.abs(Math.sin(t * 3.3));
+      const v = 0.12 + 0.55 * Math.abs(Math.sin(t * 10.5)) * amp;
+      setCoreParam(core, 'ParamMouthOpenY', Math.min(1, v));
+      window.__live2d_state.mouth = v;
+    } else {
+      window.__live2d_state.mouth = 0;
+    }
+  }
+
+  function installModelHooks(){
+    try {
+      const im = model && model.internalModel;
+      if(!im || im.__moeHooked) return;
+      // beforeModelUpdate вызывается каждый кадр прямо перед отрисовкой,
+      // поэтому наши параметры не затираются анимацией/выражением.
+      im.on('beforeModelUpdate', applyMoodAndMouth);
+      im.__moeHooked = true;
+    } catch(e) {}
+  }
+
+  // --- управление ртом при озвучке (вызывается из Python) ---
+  window.live2dStartTalking = function(){
+    talking = true;
+    window.__live2d_state.talking = true;
+  };
+  window.live2dStopTalking = function(){
+    talking = false;
+    window.__live2d_state.talking = false;
+    window.__live2d_state.mouth = 0;
+    try {
+      if(model && model.internalModel && model.internalModel.coreModel){
+        setCoreParam(model.internalModel.coreModel, 'ParamMouthOpenY', 0);
+      }
+    } catch(e) {}
+  };
+  window.live2dSetTalking = function(value){
+    if(value) window.live2dStartTalking(); else window.live2dStopTalking();
+  };
+
+  // Пересчитать масштаб/центровку после изменения размера окна (зум колёсиком).
+  window.live2dRefit = function(){ fitModel(); };
+  // снимок модели с прозрачным фоном (PNG data URL) — для иконок
+  window.live2dSnapshot = function(){ return model ? app.renderer.extract.base64(model, 'image/png') : ''; };
+
+  // Диагностика: текущее значение параметра Cubism (для тестов/отладки).
+  window.live2dGetParam = function(id){
+    try { return model.internalModel.coreModel.getParameterValueById(id); }
+    catch(e) { return null; }
+  };
+
+  let gestureLoop = 0;
+  function animateModelGesture(kind){
+    if(!model) return;
+    const id = ++gestureLoop;
+    const baseX = model.x, baseY = model.y, baseRot = model.rotation || 0;
+    const start = performance.now();
+    const dur = kind === 'dance' ? 1200 : 700;
+    function frame(now){
+      if(id !== gestureLoop || !model) return;
+      const t = Math.min(1, (now - start) / dur);
+      const env = Math.sin(Math.PI * t);
+      let dx = 0, dy = 0, rot = 0;
+      if(kind === 'nod'){ dy = -14 * Math.sin(Math.PI * 2 * t) * env; }
+      else if(kind === 'shake'){ dx = 16 * Math.sin(Math.PI * 4 * t) * env; }
+      else if(kind === 'jump'){ dy = -34 * Math.sin(Math.PI * t); }
+      else if(kind === 'wave'){ rot = 0.06 * Math.sin(Math.PI * 6 * t) * env; }
+      else if(kind === 'dance'){ dx = 12 * Math.sin(Math.PI * 4 * t) * env; rot = 0.05 * Math.sin(Math.PI * 6 * t) * env; }
+      else if(kind === 'walk'){ dx = 22 * Math.sin(Math.PI * 2 * t) * env; }
+      model.x = baseX + dx;
+      model.y = baseY + dy;
+      model.rotation = baseRot + rot;
+      if(t < 1){ requestAnimationFrame(frame); }
+      else { model.x = baseX; model.y = baseY; model.rotation = baseRot; }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  let emotionToken = 0;
+
+  window.live2dSetEmotion = async function(name){
+    const token = ++emotionToken;
+    currentEmotion = String(name || 'neutral').toLowerCase();
+    if(!model) return;
+    const n = EMOTION_ORDER.indexOf(currentEmotion) >= 0 ? currentEmotion : 'neutral';
+    currentMood = n;
+    window.__live2d_state.emotion = n;
+    window.__live2d_state.mood = n;
+    if(n === 'neutral'){
+      resetExpression();
+      moodViaParams = false;
+      window.__live2d_state.mood_mode = 'neutral';
+      window.__live2d_state.expression = null;
+      return;
+    }
+    // 1) Пробуем родное выражение модели с осмысленным именем.
+    const exprNames = listExpressions();
+    const pick = pickByName(exprNames, EMOTION_EXPRESSIONS[n] || [n]);
+    if(pick){
+      let ok = true;
+      try {
+        const res = model.expression(pick);
+        ok = (res && typeof res.then === 'function') ? await res : (res !== false);
+      } catch(e) { ok = false; }
+      // пока ждали выражение, могла прийти более новая эмоция
+      if(token !== emotionToken) return;
+      if(ok){
+        moodViaParams = false;
+        window.__live2d_state.expression = pick;
+        window.__live2d_state.mood_mode = 'expression';
+        return;
+      }
+    }
+    if(token !== emotionToken) return;
+    // 2) Выражения нет — рисуем эмоцию стандартными параметрами лица.
+    //    Это работает на любой Cubism-модели.
+    moodViaParams = true;
+    window.__live2d_state.expression = null;
+    window.__live2d_state.mood_mode = 'params';
+    applyMoodAndMouth();
+  };
+
+  window.live2dPlayMotion = async function(group, index){
+    if(!model) return;
+    try { await model.motion(group, index); } catch(e) { console.warn('motion error', e); }
+  };
+
+  function pickAnyMotion(){
+    // Любая не-idle группа движений: сгодится, если у модели нет
+    // группа с «человеческим» именем (wave/nod/...).
+    const defs = (model && model.internalModel && model.internalModel.motionManager &&
+                  model.internalModel.motionManager.definitions) || {};
+    const groups = Object.keys(defs).filter(g => Array.isArray(defs[g]) && defs[g].length);
+    if(!groups.length) return null;
+    const active = groups.filter(g => !/idle|待机|stand/i.test(String(g)));
+    const pool = active.length ? active : groups;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  window.live2dPlayGesture = async function(name){
+    if(!model) return;
+    const n = String(name || '').toLowerCase();
+    const motions = listMotions();
+    const pick = pickByName(motions, GESTURE_MOTIONS[n] || [n]);
+    window.__live2d_state.gesture = n;
+    if(pick){
+      try { await model.motion(pick); window.__live2d_state.motion = pick; return; } catch(e) {}
+    }
+    // Нет подходящей группы — играем любую доступную анимацию модели
+    // (не ждём её завершения, чтобы сразу добавить движение тела).
+    const any = pickAnyMotion();
+    if(any !== null){
+      try { model.motion(any); window.__live2d_state.motion = 'any:' + (String(any) || 'default'); } catch(e) {}
+    }
+    // И в любом случае анимируем саму модель — работает для всех моделей.
+    animateModelGesture(n);
+    if(any === null) window.__live2d_state.motion = 'animated:' + n;
+    // и хотя бы меняем выражение лица
+    if(n === 'nod') await window.live2dSetEmotion('happy');
+    else if(n === 'shake') await window.live2dSetEmotion('angry');
+    else if(n === 'jump' || n === 'dance') await window.live2dSetEmotion('surprised');
+  };
+
+  window.live2dTap = async function(){
+    await window.live2dPlayGesture('tap');
+  };
+
+  window.live2dAvailable = function(){
+    if(!model) return { ok:false };
+    const defs = (model.internalModel && model.internalModel.motionManager && model.internalModel.motionManager.definitions) || {};
+    const exprs = (model.internalModel && model.internalModel.settings && model.internalModel.settings.expressions) || [];
+    return { ok:true, motions: Object.keys(defs), expressions: exprs.map(e=>e.Name||e.name) };
+  };
+
+  load();
+})();
+</script>
+</body>
+</html>
