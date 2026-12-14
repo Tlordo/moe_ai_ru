@@ -1,6 +1,6 @@
 // Офлайн-режим: файлы приложения кэшируются при установке.
 // Модель нейросети хранит сама библиотека wllama (OPFS), здесь её нет.
-const CACHE = 'moeai-app-v1';
+const CACHE = 'moeai-app-v2';
 const FILES = [
   './',
   'css/app.css',
@@ -58,15 +58,17 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return; // модель и радио — мимо кэша
-  e.respondWith(
-    caches.match(e.request, { ignoreSearch: url.pathname.endsWith('live2d.html') }).then((hit) => hit || fetch(e.request).then((res) => {
-      if (res.ok && res.type === 'basic') {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
-      }
+  // Сразу из кэша (работает офлайн), а в фоне — свежая версия для следующего запуска.
+  e.respondWith(caches.open(CACHE).then(async (cache) => {
+    const key = url.pathname.endsWith('live2d.html') ? url.origin + url.pathname : e.request;
+    const hit = await cache.match(key);
+    const fresh = fetch(e.request).then((res) => {
+      if (res.ok && res.type === 'basic') cache.put(key, res.clone());
       return res;
-    })),
-  );
+    }).catch(() => null);
+    if (hit) { e.waitUntil(fresh); return hit; }
+    return (await fresh) || new Response('Нет сети', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  }));
 });
 
 // нажатие на уведомление-напоминание открывает Мону

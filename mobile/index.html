@@ -64,7 +64,8 @@
     <div class="models" id="modelList"></div>
     <button class="primary" id="btnDownload">Скачать и начать</button>
     <label class="filepick">или выбрать свой файл .gguf
-      <input type="file" id="fileModel" accept=".gguf,application/octet-stream">
+      <!-- без accept: Android не знает тип .gguf и прячет такие файлы -->
+      <input type="file" id="fileModel">
     </label>
     <div class="progress" id="progress" hidden>
       <div class="track"><div class="fill" id="progFill"></div></div>

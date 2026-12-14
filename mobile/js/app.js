@@ -169,7 +169,7 @@ function runCommand(cmd) {
       radio.src = st.url;
       radio.volume = 0.7;
       radio.play().then(() => {
-        addMsg('mona', `Включила ${st.name}. Скажи «выключи радио», чтобы остановить.`);
+        say(`Включила ${st.name}. Скажи «выключи радио», чтобы остановить.`, { speak: false });
         bubble(`📻 ${st.name}`);
         avatar.gesture('dance');
       }).catch(() => say(`Не получилось включить ${st.name}: станция недоступна или браузер не разрешил звук. Нажми на микрофон или отправь сообщение ещё раз.`, { speak: false }));
@@ -561,7 +561,12 @@ $('btnDownload').onclick = () => {
 };
 $('fileModel').onchange = async (e) => {
   const f = e.target.files && e.target.files[0];
+  e.target.value = '';
   if (!f) return;
+  // файл модели GGUF начинается с сигнатуры «GGUF»
+  let magic = '';
+  try { magic = new TextDecoder().decode(await f.slice(0, 4).arrayBuffer()); } catch { /* не прочитался */ }
+  if (magic !== 'GGUF') { showSetup(`«${f.name}» — не модель .gguf. Выберите файл с расширением .gguf.`); return; }
   $('progress').hidden = false;
   $('progText').textContent = 'Копирую файл в память приложения…';
   try { await saveLocalModel(f); } catch { /* не страшно: загрузим только на этот раз */ }

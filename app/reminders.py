@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -511,7 +512,11 @@ def _day_offset_from_text(text: str) -> int:
     m = re.search(r"\b(послезавтра|завтра|сегодня)\b", text or "", re.IGNORECASE)
     if not m:
         return 0
-    return {"сегодня": 0, "завтра": 1, "послезавтра": 2}[m.group(1).lower()]
+    off = {"сегодня": 0, "завтра": 1, "послезавтра": 2}[m.group(1).lower()]
+    # до 4 утра «завтра» — это наступающее утро (человек ещё не ложился спать)
+    if off > 0 and datetime.now().hour < 4:
+        off -= 1
+    return off
 
 
 def parse_absolute_reminders(text: str, force: bool = False) -> List[ReminderTask]:
@@ -560,7 +565,7 @@ def parse_absolute_reminders(text: str, force: bool = False) -> List[ReminderTas
     explicit = _extract_explicit_message(source)
 
     for target, start, end in matches:
-        delay = max(0, int(target - now))
+        delay = max(0, math.ceil(target - now))
         left_bound = 0
         right_bound = len(source)
         for _t2, s2, e2 in matches:
@@ -666,7 +671,7 @@ def parse_simple_line(line: str) -> Optional[ReminderTask]:
         action = _clean(m.group(3))
         if not action:
             return None
-        return ReminderTask(max(0, int(target.timestamp() - time.time())), action)
+        return ReminderTask(max(0, math.ceil(target.timestamp() - time.time())), action)
     return None
 
 

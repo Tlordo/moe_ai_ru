@@ -181,7 +181,10 @@ export function findAbsoluteTimes(src, dayOffset = 0, allowBareHour = false) {
 
 function dayOffsetFrom(text) {
   const m = rx(`${B}(послезавтра|завтра|сегодня)${E}`).exec(text || '');
-  return m ? { 'сегодня': 0, 'завтра': 1, 'послезавтра': 2 }[m[1].toLowerCase()] : 0;
+  if (!m) return 0;
+  const off = { 'сегодня': 0, 'завтра': 1, 'послезавтра': 2 }[m[1].toLowerCase()];
+  // до 4 утра «завтра» — это наступающее утро (человек ещё не ложился спать)
+  return off > 0 && new Date().getHours() < 4 ? off - 1 : off;
 }
 
 function leadingText(src, pos) {
@@ -260,7 +263,7 @@ function parseAbsolute(text, force) {
     if (!action && explicitRequest) action = explicit || (WAKE_RE.test(src) ? 'Подъём! Пора вставать.' : 'Напоминание');
     if (action && !seen.has(action.toLowerCase())) {
       seen.add(action.toLowerCase());
-      tasks.push({ delay: Math.max(0, Math.round((target - now) / 1000)), text: action });
+      tasks.push({ delay: Math.max(0, Math.ceil((target - now) / 1000)), text: action });
     }
   }
   return tasks;
@@ -271,7 +274,7 @@ function parseSimpleLine(src) {
   if (!m) return null;
   const t = resolveAbs(+m[1], +m[2], null, new Date(), 0);
   const action = clean(m[3]);
-  return t && action ? { delay: Math.max(0, Math.round((t - Date.now()) / 1000)), text: action } : null;
+  return t && action ? { delay: Math.max(0, Math.ceil((t - Date.now()) / 1000)), text: action } : null;
 }
 
 /** Все задачи из фразы. lenient — для окна расписания, где каждая строка — задача. */
