@@ -1,16 +1,14 @@
 @echo off
+rem Запуск с консолью: ошибки видны сразу и сохраняются в data\logs\console.log
 chcp 65001 >nul
-setlocal
 cd /d "%~dp0"
-set "PY=%~dp0python\python.exe"
-if not exist "%PY%" set "PY=D:\ii2\_tmp\py\python.exe"
-set "LOG=%~dp0data\run.log"
-if exist "%PY%" (
-  "%PY%" "%~dp0main.py" > "%LOG%" 2>&1
-) else (
-  python "%~dp0main.py" > "%LOG%" 2>&1
+if not exist "%~dp0python\python.exe" (
+  echo Сначала запустите install.cmd
+  pause
+  exit /b 1
 )
-echo Exit code: %errorlevel%>>"%LOG%"
-echo Log saved to %LOG%
+if not exist "%~dp0data\logs" mkdir "%~dp0data\logs"
+"%~dp0python\python.exe" "%~dp0main.py" 2>&1 | powershell -NoProfile -Command "$input | Tee-Object -FilePath '%~dp0data\logs\console.log'"
+echo.
+echo Код выхода: %errorlevel%. Журналы: data\logs\app.log и data\logs\console.log
 pause
-endlocal

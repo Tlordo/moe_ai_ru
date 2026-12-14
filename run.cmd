@@ -1,23 +1,15 @@
 @echo off
-chcp 65001 >nul
-setlocal
+rem Запуск «Моё-АИ (RU)» без окна консоли.
 cd /d "%~dp0"
+if not exist "%~dp0python\pythonw.exe" goto :need_install
+if not exist "%~dp0lib\PySide6" goto :need_install
+start "" "%~dp0python\pythonw.exe" "%~dp0main.py"
+exit /b 0
 
-rem Портативный Python из папки проекта (без записи на C:)
-set "PY=%~dp0python\python.exe"
-if not exist "%PY%" set "PY=D:\ii2\_tmp\py\python.exe"
-if exist "%PY%" (
-  "%PY%" "%~dp0main.py"
-) else (
-  python "%~dp0main.py"
-)
-
-if errorlevel 1 (
-  echo.
-  echo [Ошибка] Программа завершилась с кодом %errorlevel%.
-  echo Проверьте, что установлен Python и доступны зависимости (PySide6, requests).
-  echo.
-  pause
-)
-
-endlocal
+:need_install
+chcp 65001 >nul
+echo Зависимости программы ещё не установлены.
+echo Сейчас запустится установка (нужен интернет, около 500 МБ).
+echo.
+call "%~dp0install.cmd"
+if exist "%~dp0lib\PySide6" start "" "%~dp0python\pythonw.exe" "%~dp0main.py"

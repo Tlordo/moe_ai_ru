@@ -13,13 +13,14 @@
 
 from __future__ import annotations
 
-import json
 import os
+import queue
 import subprocess
-import sys
 import tempfile
 import threading
-from typing import List, Optional
+import time
+import wave
+from typing import Callable, List, Optional
 
 from .config import Config
 
@@ -28,22 +29,60 @@ class TTSError(RuntimeError):
     pass
 
 
+class TTSCancelled(Exception):
+    """Озвучку прервали (команда «замолчи» или выход из программы)."""
+
+
+# Флаг прерывания текущей озвучки. Выставляется из главного потока
+# (TTSQueue.stop), проверяется в фоновом потоке озвучки.
+_cancel = threading.Event()
+
+
+def _check_cancel() -> None:
+    if _cancel.is_set():
+        raise TTSCancelled()
+
+
 def _run_hidden(cmd: List[str], timeout: int = 120, input_bytes: bytes = None) -> subprocess.CompletedProcess:
-    """Запуск процесса без всплывающего окна консоли (Windows)."""
+    """Запуск процесса без окна консоли. Прерывается флагом _cancel."""
     kwargs = {
+        "stdin": subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "timeout": timeout,
     }
-    # ВАЖНО: при передаче input= нельзя задавать stdin вручную
-    # (иначе subprocess бросает ValueError). subprocess сам создаст stdin=PIPE.
     if os.name == "nt":
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 0  # SW_HIDE
         kwargs["startupinfo"] = si
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    return subprocess.run(cmd, input=input_bytes, **kwargs)
+    _check_cancel()
+    proc = subprocess.Popen(cmd, **kwargs)
+    result: dict = {}
+
+    def _communicate():
+        try:
+            result["out"], result["err"] = proc.communicate(input=input_bytes)
+        except Exception as e:  # pragma: no cover
+            result["exc"] = e
+
+    t = threading.Thread(target=_communicate, daemon=True)
+    t.start()
+    deadline = time.monotonic() + timeout
+    while t.is_alive():
+        t.join(0.1)
+        if _cancel.is_set() or time.monotonic() > deadline:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            t.join(2)
+            if _cancel.is_set():
+                raise TTSCancelled()
+            raise subprocess.TimeoutExpired(cmd, timeout)
+    if "exc" in result:
+        raise result["exc"]
+    return subprocess.CompletedProcess(cmd, proc.returncode, result.get("out", b""), result.get("err", b""))
 
 
 def list_sapi_voices() -> List[str]:
@@ -122,7 +161,6 @@ def _shift_pitch_wav(path: str, factor: float) -> None:
     if abs(factor - 1.0) < 1e-3:
         return
     import struct
-    import wave
 
     try:
         with wave.open(path, "rb") as r:
@@ -133,22 +171,26 @@ def _shift_pitch_wav(path: str, factor: float) -> None:
         n = len(raw) // 2
         if n < 2:
             return
-        src = struct.unpack("<%dh" % n, raw)
         new_n = max(1, int(round(n / factor)))
-        out = []
-        for i in range(new_n):
-            pos = i * factor
-            i0 = int(pos)
-            if i0 >= n - 1:
-                i0 = n - 2
-            frac = pos - i0
-            v = src[i0] * (1.0 - frac) + src[i0 + 1] * frac
-            out.append(int(v))
+        try:
+            import numpy as np
+            src_np = np.frombuffer(raw[: n * 2], dtype="<i2").astype(np.float32)
+            pos = np.arange(new_n, dtype=np.float64) * factor
+            out_bytes = np.interp(pos, np.arange(n), src_np).astype("<i2").tobytes()
+        except Exception:
+            src = struct.unpack("<%dh" % n, raw[: n * 2])
+            out = []
+            for i in range(new_n):
+                pos_i = i * factor
+                i0 = min(int(pos_i), n - 2)
+                frac = pos_i - i0
+                out.append(int(src[i0] * (1.0 - frac) + src[i0 + 1] * frac))
+            out_bytes = struct.pack("<%dh" % len(out), *out)
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(rate)
-            w.writeframes(struct.pack("<%dh" % len(out), *out))
+            w.writeframes(out_bytes)
     except Exception:
         # тембр — необязательная «украшалка», при сбое оставляем обычный голос
         return
@@ -220,16 +262,43 @@ def speak_piper(text: str, model_path: str, piper_exe: str = "", out_wav: str = 
                 pass
 
 
+def _wav_duration(path: str) -> float:
+    try:
+        with wave.open(path, "rb") as w:
+            rate = w.getframerate() or 1
+            return w.getnframes() / float(rate)
+    except Exception:
+        return 0.0
+
+
 def _play_wav(path: str) -> None:
-    """Проиграть WAV (Windows)."""
+    """Проиграть WAV (Windows) с возможностью прервать на середине."""
+    _check_cancel()
     try:
         import winsound
-        winsound.PlaySound(path, winsound.SND_FILENAME)
     except Exception:
-        # fallback через PowerShell
-        p = path.replace("'", "''")
-        ps = f"(New-Object Media.SoundPlayer '{p}').PlaySync()"
-        _run_hidden(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], timeout=180)
+        winsound = None
+    duration = _wav_duration(path)
+    if winsound is not None and duration > 0:
+        # асинхронно + ожидание: так проигрывание можно остановить в любой момент
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        end = time.monotonic() + duration + 0.15
+        try:
+            while time.monotonic() < end:
+                if _cancel.is_set():
+                    raise TTSCancelled()
+                time.sleep(0.05)
+        finally:
+            if _cancel.is_set():
+                winsound.PlaySound(None, 0)
+        return
+    if winsound is not None:
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+        return
+    # запасной путь через PowerShell
+    p = path.replace("'", "''")
+    ps = f"(New-Object Media.SoundPlayer '{p}').PlaySync()"
+    _run_hidden(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], timeout=180)
 
 
 def speak_silero(text: str, model_dir: str, speaker: str = "xenia", sample_rate: int = 48000) -> str:
@@ -286,7 +355,7 @@ def speak_silero(text: str, model_dir: str, speaker: str = "xenia", sample_rate:
     os.close(fd)
     try:
         try:
-            import wave, struct
+            import struct
             # audio может быть torch.Tensor
             if hasattr(audio, "detach"):
                 data = audio.detach().cpu().numpy()
@@ -294,7 +363,6 @@ def speak_silero(text: str, model_dir: str, speaker: str = "xenia", sample_rate:
                 import numpy as np
                 data = np.array(audio)
             # нормализация в int16
-            import math
             maxv = float(max(abs(float(x)) for x in data)) if len(data) else 1.0
             if maxv < 1e-6:
                 maxv = 1.0
@@ -426,6 +494,64 @@ def speak_text(text: str, cfg: Config, models_tts_dir: str) -> None:
         return
 
     raise TTSError(f"Неизвестный движок TTS: {engine}. Доступны: sapi, piper, silero, external, none.")
+
+
+class TTSQueue:
+    """Очередь озвучки: реплики звучат по одной, не перекрывая друг друга.
+
+    Один фоновый поток берёт фразы из очереди и озвучивает их. stop() очищает
+    очередь и обрывает текущую фразу (процесс SAPI/Piper и проигрывание WAV).
+    Колбэки вызываются из фонового потока — в GUI их нужно пробрасывать
+    через сигналы Qt.
+    """
+
+    def __init__(self, models_tts_dir: str):
+        self.models_tts_dir = models_tts_dir
+        self._q: "queue.Queue" = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="moeai-tts", daemon=True)
+        self._thread.start()
+
+    def say(self, text: str, cfg: Config, on_error: Optional[Callable[[str], None]] = None,
+            on_done: Optional[Callable[[], None]] = None) -> None:
+        self._q.put((text, cfg, on_error, on_done))
+
+    def stop(self) -> None:
+        """Замолчать: выбросить очередь и прервать текущую фразу."""
+        dropped = []
+        while True:
+            try:
+                dropped.append(self._q.get_nowait())
+            except queue.Empty:
+                break
+        _cancel.set()
+        for _text, _cfg, _on_error, on_done in dropped:
+            self._call(on_done)
+        self._q.put(None)  # маркер: после него флаг прерывания сбрасывается
+
+    @staticmethod
+    def _call(cb, *args) -> None:
+        if cb:
+            try:
+                cb(*args)
+            except Exception:
+                pass
+
+    def _loop(self) -> None:
+        while True:
+            item = self._q.get()
+            if item is None:
+                _cancel.clear()
+                continue
+            text, cfg, on_error, on_done = item
+            try:
+                if not _cancel.is_set():
+                    speak_text(text, cfg, self.models_tts_dir)
+            except TTSCancelled:
+                pass
+            except Exception as e:
+                self._call(on_error, str(e))
+            finally:
+                self._call(on_done)
 
 
 class TTSWorker(threading.Thread):

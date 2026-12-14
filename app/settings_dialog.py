@@ -26,9 +26,8 @@ from .tts_catalog import (
     find_piper_exe, tts_download_state, tts_partial_size,
 )
 from .tts import list_sapi_voices
-from .internet import apply_vpn_strategy, toggle_vpn_bypass
 from .tts_status import detect_tts_status, STATE_OK, STATE_PARTIAL, STATE_MISSING, STATE_ERROR
-from .live2d_widget import list_live2d_models, find_model3_json, webengine_available
+from .live2d_widget import list_live2d_models
 
 
 class SettingsDialog(QDialog):
@@ -56,7 +55,6 @@ class SettingsDialog(QDialog):
         self._build_live2d_tab()
         self._build_ui_tab()
         self._build_internet_tab()
-        self._build_vpn_tab()
         self._build_memory_tab()
 
         # кнопки
@@ -339,9 +337,9 @@ class SettingsDialog(QDialog):
             note_item = QTableWidgetItem(m.note)
             note_item.setToolTip(m.note)
             if state == "done":
-                status_item.setForeground(QColor("#1b5e20"))
+                status_item.setForeground(QColor("#2e9d4b"))
             elif state in ("partial", "broken"):
-                status_item.setForeground(QColor("#8a5a00"))
+                status_item.setForeground(QColor("#c98a00"))
 
             for col, item in enumerate((title_item, size_item, ram_item, lang_item,
                                         status_item, note_item)):
@@ -759,16 +757,17 @@ class SettingsDialog(QDialog):
         except Exception:
             statuses = []
 
+        # цвет только у текста статуса: фон строк берётся из темы (светлой или тёмной)
         colors = {
-            STATE_OK: (QColor("#e6f4ea"), QColor("#1b5e20")),
-            STATE_PARTIAL: (QColor("#fff4d6"), QColor("#8a5a00")),
-            STATE_MISSING: (QColor("#fdecec"), QColor("#b71c1c")),
-            STATE_ERROR: (QColor("#fde2e1"), QColor("#b71c1c")),
+            STATE_OK: QColor("#2e9d4b"),
+            STATE_PARTIAL: QColor("#c98a00"),
+            STATE_MISSING: QColor("#d9443a"),
+            STATE_ERROR: QColor("#d9443a"),
         }
         table = self.tts_status_table
         table.setRowCount(len(statuses))
         for row, st in enumerate(statuses):
-            bg, fg = colors.get(st.state, (QColor("#f5f5f5"), QColor("#333333")))
+            fg = colors.get(st.state)
             title = ("▶ " + st.title) if st.is_active else st.title
 
             name_item = QTableWidgetItem(title)
@@ -783,8 +782,8 @@ class SettingsDialog(QDialog):
             f = QFont()
             f.setBold(True)
             state_item.setFont(f)
-            state_item.setForeground(fg)
-            state_item.setTextAlignment(Qt.AlignCenter)
+            if fg is not None:
+                state_item.setForeground(fg)
 
             lines = list(st.details)
             if st.hint and st.state != STATE_OK:
@@ -793,9 +792,9 @@ class SettingsDialog(QDialog):
             detail_item = QTableWidgetItem(detail_text)
             detail_item.setToolTip(detail_text)
 
-            for item in (name_item, state_item, detail_item):
-                item.setBackground(bg)
+            for item in (name_item, detail_item):
                 item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            state_item.setTextAlignment(Qt.AlignCenter)
 
             table.setItem(row, 0, name_item)
             table.setItem(row, 1, state_item)
@@ -1058,9 +1057,9 @@ class SettingsDialog(QDialog):
             note_item = QTableWidgetItem(m.note)
             note_item.setToolTip(m.note)
             if state == "done":
-                status_item.setForeground(QColor("#1b5e20"))
+                status_item.setForeground(QColor("#2e9d4b"))
             elif state == "partial":
-                status_item.setForeground(QColor("#8a5a00"))
+                status_item.setForeground(QColor("#c98a00"))
 
             for col, item in enumerate((title_item, lang_item, gender_item, quality_item,
                                         size_item, status_item, note_item)):
@@ -1260,7 +1259,7 @@ class SettingsDialog(QDialog):
 
     # ---------- Live2D ----------
     def _build_live2d_tab(self):
-        from .live2d_widget import Live2DWidget, is_encrypted_live2d_model, find_model3_json
+        from .live2d_widget import Live2DWidget
 
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -1339,7 +1338,7 @@ class SettingsDialog(QDialog):
         return os.path.join(self.app_dir, "models", "live2d")
 
     def _refresh_live2d_models(self):
-        from .live2d_widget import is_encrypted_live2d_model, find_model3_json
+        from .live2d_widget import check_live2d_model
         # keep selection
         current_rel = ""
         if hasattr(self, "live2d_model") and self.live2d_model.count() > 0:
@@ -1358,9 +1357,8 @@ class SettingsDialog(QDialog):
         for name in names:
             rel = os.path.join("models", "live2d", name)
             abs_dir = os.path.join(self.app_dir, rel)
-            encrypted = is_encrypted_live2d_model(abs_dir)
-            has_json = bool(find_model3_json(abs_dir))
-            status = "✅ рабочая" if (has_json and not encrypted) else ("⚠️ зашифрована (moe-ai)" if has_json else "❌ нет model3.json")
+            problems = check_live2d_model(abs_dir)
+            status = "✅ рабочая" if not problems else ("❌ " + "; ".join(problems))
             item = QListWidgetItem(f"{name}\n{status}\n{rel}")
             item.setData(256, rel)  # Qt.UserRole
             item.setToolTip(abs_dir)
@@ -1423,7 +1421,7 @@ class SettingsDialog(QDialog):
         self._open_folder(path)
 
     def _update_live2d_preview(self, *_args):
-        from .live2d_widget import is_encrypted_live2d_model, find_model3_json
+        from .live2d_widget import check_live2d_model, find_model3_json
         model_dir = self._current_live2d_model_dir()
         if not model_dir:
             self.live2d_path_label.setText("Папка: (не выбрано)")
@@ -1431,10 +1429,12 @@ class SettingsDialog(QDialog):
             return
         model_json = find_model3_json(model_dir)
         self.live2d_path_label.setText(f"Папка модели: {model_dir}\nФайл model3.json: {model_json or '(не найден)'}")
-        if not model_json:
-            self.live2d_status_label.setText("Статус: ❌ model3.json не найден")
-        elif is_encrypted_live2d_model(model_dir):
-            self.live2d_status_label.setText("Статус: ⚠️ Зашифрована (Ainimate/moe-ai). Для предпросмотра в стандартном viewer не подходит. Сохранена как оригинал.")
+        problems = check_live2d_model(model_dir)
+        if problems:
+            self.live2d_status_label.setText(
+                "Статус: ❌ модель не откроется — " + "; ".join(problems) + ".\n"
+                "Если выбрать её, вместо Live2D будет показан обычный спрайт."
+            )
         else:
             self.live2d_status_label.setText("Статус: ✅ Рабочая модель. Нажмите «Сохранить» внизу, чтобы применить.")
         try:
@@ -1513,73 +1513,6 @@ class SettingsDialog(QDialog):
 
         self.tabs.addTab(tab, "Интернет")
 
-    def _build_vpn_tab(self):
-        tab = QWidget()
-        form = QFormLayout(tab)
-
-        self.vpn_enabled = QCheckBox("Включить обход VPN")
-        self.vpn_enabled.setChecked(bool(self.cfg.get("vpn_bypass", "enabled", default=False)))
-        form.addRow("", self.vpn_enabled)
-
-        self.vpn_strategy = QComboBox()
-        self.vpn_strategy.addItem("Авто (автоподбор)", "auto")
-        self.vpn_strategy.addItem("Прямое подключение (direct)", "direct")
-        self.vpn_strategy.addItem("Через VPN (vpn)", "vpn")
-        cur_strategy = str(self.cfg.get("vpn_bypass", "strategy", default="auto"))
-        i = self.vpn_strategy.findData(cur_strategy)
-        self.vpn_strategy.setCurrentIndex(i if i >= 0 else 0)
-        form.addRow("Стратегия:", self.vpn_strategy)
-
-        # Статус VPN bypass
-        self.vpn_status_label = QLabel("Статус VPN bypass:")
-        self.vpn_status_label.setStyleSheet("font-weight: bold; color:#2c3e50;")
-        self.vpn_status = QLabel(str(self.cfg.get("vpn_bypass", "status", default="не активировано")))
-        self.vpn_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.vpn_status.setStyleSheet("color:#95a5a6; min-height: 24px;")
-        form.addRow(self.vpn_status_label, self.vpn_status)
-
-        # Чуть меньше emphasis для стратегии и подключения
-        self.vpn_chosen = QLabel(self.cfg.get("vpn_bypass", "chosen_strategy", default=""))
-        self.vpn_chosen.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.vpn_chosen.setStyleSheet("color:#555; min-height: 24px;")
-        form.addRow("Стратегия:", self.vpn_chosen)
-
-        self.vpn_connected = QLabel(self.cfg.get("vpn_bypass", "connected_to", default=""))
-        self.vpn_connected.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.vpn_connected.setStyleSheet("color:#555; min-height: 24px;")
-        form.addRow("Подключено к:", self.vpn_connected)
-
-        hint = QLabel(
-            "Обход VPN (VPN Bypass) позволяет определенным доменам идти напрямую, "
-            "а остальным — через VPN-сервер.\n\n"
-            "Как это работает:\n"
-            "• Локальные домены (banques, гос. услуги) резолвятся через провайдера\n"
-            "• Зарубежные/целевые домены получают виртуальный IP из подсети 198.18.0.0/15\n"
-            "• Настройка требует прав администратора и установленного sing-box / dnsmasq\n\n"
-            "После включения нажмите 'Применить стратегию' для настройки правил."
-        )
-        hint.setWordWrap(True)
-        hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        hint.setStyleSheet("color:#555;")
-        form.addRow("", hint)
-
-        # Кнопки действий
-        btns = QHBoxLayout()
-        self.btn_apply_strategy = QPushButton("Применить стратегию")
-        self.btn_apply_strategy.clicked.connect(self._apply_vpn_strategy)
-        self.btn_test_connection = QPushButton("Проверить соединение")
-        self.btn_test_connection.clicked.connect(self._test_vpn_connection)
-        self.btn_toggle = QPushButton("Включить/выключить")
-        self.btn_toggle.clicked.connect(self._toggle_vpn)
-        btns.addWidget(self.btn_apply_strategy)
-        btns.addWidget(self.btn_test_connection)
-        btns.addWidget(self.btn_toggle)
-        btns_w = QWidget(); btns_w.setLayout(btns)
-        form.addRow("", btns_w)
-
-        self.tabs.addTab(tab, "Обход VPN")
-
-    # ---------- Память ----------
     def _build_memory_tab(self):
         tab = QWidget()
         form = QFormLayout(tab)
@@ -1674,12 +1607,6 @@ class SettingsDialog(QDialog):
         self.cfg.set(int(self.internet_max_results.value()), "internet", "max_results")
         self.cfg.set(int(self.internet_radio_volume.value()), "internet", "radio_volume")
 
-        # Обход VPN. status/chosen_strategy/connected_to — результат работы,
-        # его пишут _toggle_vpn/_apply_vpn_strategy; текст из QLabel сюда не
-        # сохраняем, иначе статус затирается надписью «Проверка соединения...».
-        self.cfg.set(bool(self.vpn_enabled.isChecked()), "vpn_bypass", "enabled")
-        self.cfg.set(self.vpn_strategy.currentData() or "auto", "vpn_bypass", "strategy")
-
         # Memory
         self.cfg.set(int(self.max_history.value()), "memory", "max_history_messages")
         self.cfg.set(int(self.max_context.value()), "memory", "max_context_messages")
@@ -1709,56 +1636,6 @@ class SettingsDialog(QDialog):
             event.ignore()
             return
         super().closeEvent(event)
-
-    def _toggle_vpn(self):
-        """Включить/выключить обход VPN."""
-        enabled = self.vpn_enabled.isChecked()
-        result = toggle_vpn_bypass(enabled)
-        self.cfg.set(bool(enabled), "vpn_bypass", "enabled")
-        self.vpn_status.setText(result["status"])
-        # Цветной индикатор статуса
-        if enabled:
-            self.vpn_status.setStyleSheet("color:#27ae60; font-weight: bold; min-height: 24px;")  # зеленый
-        else:
-            self.vpn_status.setStyleSheet("color:#95a5a6; min-height: 24px;")  # серый
-        self.vpn_chosen.setText(result.get("chosen_strategy", ""))
-        self.vpn_connected.setText(result.get("connected_to", ""))
-        # сохраняем результат, чтобы «статус VPN» показывал его и после перезапуска
-        self.cfg.set(str(result.get("status", "")), "vpn_bypass", "status")
-        self.cfg.set(str(result.get("chosen_strategy", "")), "vpn_bypass", "chosen_strategy")
-        self.cfg.set(str(result.get("connected_to", "")), "vpn_bypass", "connected_to")
-        self.cfg.save()
-        self.vpn_enabled.setChecked(bool(enabled))
-
-    def _apply_vpn_strategy(self):
-        """Применить выбранную стратегию VPN."""
-        strategy = str(self.vpn_strategy.currentData() or "auto")
-        result = apply_vpn_strategy(strategy)
-        self.vpn_status.setText(result["status"])
-        # Цветной индикатор статуса
-        if self.vpn_enabled.isChecked():
-            self.vpn_status.setStyleSheet("color:#27ae60; font-weight: bold; min-height: 24px;")  # зеленый
-        else:
-            self.vpn_status.setStyleSheet("color:#95a5a6; min-height: 24px;")  # серый
-        self.vpn_chosen.setText(result.get("chosen_strategy", strategy))
-        self.vpn_connected.setText(result.get("connected_to", ""))
-        self.cfg.set(strategy, "vpn_bypass", "strategy")
-        self.cfg.set(str(result.get("status", "")), "vpn_bypass", "status")
-        self.cfg.set(str(result.get("chosen_strategy", "")), "vpn_bypass", "chosen_strategy")
-        self.cfg.set(str(result.get("connected_to", "")), "vpn_bypass", "connected_to")
-        self.cfg.save()
-
-    def _test_vpn_connection(self):
-        """Проверить соединение VPN."""
-        self.vpn_status.setText("Проверка соединения...")
-        # Здесь можно реализовать проверку соединения
-        # Показываем информацию
-        QMessageBox.information(
-            self, "VPN Bypass",
-            "Функция проверки соединения требует установленного sing-box и правил nftables.\n"
-            "Убедитесь, что сервер VPN доступен, а правила таблиц маршрутизации настроены верно."
-        )
-        self.vpn_status.setText(self.cfg.get("vpn_bypass", "status", default="не активировано"))
 
     def _test_llm(self):
         from .llm_client import LLMClient, LLMError, chat_local_server

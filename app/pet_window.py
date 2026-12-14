@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import random
+import re
 import time
 from datetime import datetime
 from typing import Optional
@@ -16,7 +18,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-    QPushButton, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
+    QPushButton, QSystemTrayIcon, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
 )
 
 from .assets import load_pixmaps
@@ -33,15 +35,17 @@ from .internet import (
 from .llm_client import LLMError, chat_with_config
 from .memory import MemoryStore
 from .radio import RadioPlayer
-from .reminders import (
-    format_delay_ru, format_when_ru,
-    parse_absolute_reminders, parse_reminder_requests, parse_simple_line,
-)
+from .reminders import format_delay_ru, is_reminder_without_time, parse_schedule
 from .settings_dialog import SettingsDialog
-from .tts import TTSWorker
+from .tts import TTSQueue
 from .stt import SpeechWorker
-from .live2d_widget import Live2DWidget, find_model3_json, webengine_available
+from .live2d_widget import Live2DWidget, check_live2d_model, webengine_available
 
+
+REMINDER_NEED_TIME = (
+    "Когда напомнить? Скажи со временем, например: "
+    "«напомни через 30 минут купить хлеб» или «напомни в 18:00 позвонить маме»."
+)
 
 # Какие спрайты использовать для канонических эмоций (если Live2D выключен).
 _SPRITE_EMOTION = {
@@ -55,6 +59,14 @@ _SPRITE_EMOTION = {
     "sad": "idle",
     "angry": "idle",
 }
+
+
+_URL_RE = re.compile(r"(https?://[^\s<>&]+)")
+
+
+def _linkify(escaped_html: str) -> str:
+    """Сделать ссылки в (уже экранированном) тексте кликабельными."""
+    return _URL_RE.sub(r'<a href="\1">\1</a>', escaped_html)
 
 
 class LLMWorker(QThread):
@@ -126,6 +138,7 @@ class SpeechBubble(QWidget):
         layout.setContentsMargins(14, 12, 14, 18)
         self.label = QLabel("")
         self.label.setWordWrap(True)
+        self.label.setTextFormat(Qt.PlainText)  # ответ модели не должен трактоваться как HTML
         self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.label.setFont(QFont("Segoe UI", 10))
         self.label.setStyleSheet("color: #2b2b2b;")
@@ -175,16 +188,18 @@ class ChatDialog(QDialog):
         self.resize(620, 560)
 
         root = QVBoxLayout(self)
-        self.history = QTextEdit()
-        self.history.setReadOnly(True)
+        self.history = QTextBrowser()
+        self.history.setOpenExternalLinks(True)
         self.history.setPlaceholderText("История диалога появится здесь...")
         root.addWidget(self.history, 1)
 
         self.input = QTextEdit()
+        self.input.setAcceptRichText(False)
         self.input.setPlaceholderText(
-            "Напишите сообщение... (Ctrl+Enter — отправить, или нажмите «🎤 Говорить»)"
+            "Напишите сообщение… Enter — отправить, Shift+Enter — новая строка"
         )
-        self.input.setFixedHeight(90)
+        self.input.setFixedHeight(80)
+        self.input.installEventFilter(self)
         root.addWidget(self.input)
 
         row = QHBoxLayout()
@@ -203,6 +218,8 @@ class ChatDialog(QDialog):
         row.addWidget(self.btn_mic)
 
         self.btn_send = QPushButton("Отправить")
+        self.btn_send.setDefault(False)
+        self.btn_send.setAutoDefault(False)
         self.btn_send.clicked.connect(self.send)
         row.addWidget(self.btn_send)
         root.addLayout(row)
@@ -215,19 +232,30 @@ class ChatDialog(QDialog):
             role = "Вы" if m["role"] == "user" else "Мона"
             self._append(role, m["content"])
 
+    _WHO_COLORS = {"Вы": "#2f6fb0", "Мона": "#c2185b", "Система": "#9a6700"}
+
     def _append(self, who: str, text: str):
-        self.history.append(f"<b>{who}:</b> {self._escape(text)}")
-        self.history.append("")
+        color = self._WHO_COLORS.get(who, "#444")
+        body = _linkify(self._escape(text))
+        self.history.append(
+            f'<p style="margin:6px 0"><b style="color:{color}">{html.escape(who)}</b><br>{body}</p>'
+        )
+        sb = self.history.verticalScrollBar()
+        sb.setValue(sb.maximum())
 
     @staticmethod
     def _escape(s: str) -> str:
-        return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+        return html.escape(s or "", quote=False).replace("\n", "<br>")
 
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and (event.modifiers() & Qt.ControlModifier):
+    def eventFilter(self, obj, event):
+        # Enter — отправить, Shift+Enter — перенос строки
+        if obj is self.input and event.type() == QEvent.KeyPress and \
+                event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if event.modifiers() & Qt.ShiftModifier:
+                return False
             self.send()
-            return
-        super().keyPressEvent(event)
+            return True
+        return super().eventFilter(obj, event)
 
     # --- отправка сообщения ---
     def send(self):
@@ -248,6 +276,8 @@ class ChatDialog(QDialog):
         confirm = ""
         if parent is not None and hasattr(parent, "_schedule_reminders"):
             confirm = parent._schedule_reminders(text) or ""
+            if not confirm and is_reminder_without_time(text):
+                confirm = REMINDER_NEED_TIME
 
         # Если это команда-напоминание — подтверждаем сразу (быстро и надежно).
         if confirm:
@@ -462,7 +492,8 @@ class ScheduleDialog(QDialog):
         self.refresh()
 
     def _append(self, who: str, text: str):
-        self.history.append(f"<b>{who}:</b> {text}")
+        body = html.escape(text or "", quote=False).replace("\n", "<br>")
+        self.history.append(f"<b>{html.escape(who)}:</b> {body}")
         sb = self.history.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -530,7 +561,7 @@ class ScheduleDialog(QDialog):
         self._append("Вы", raw)
         self._save_history_entry("Вы", raw)
 
-        confirm = self._parent_window._schedule_reminders(raw)
+        confirm = self._parent_window._schedule_reminders(raw, lenient=True)
         if confirm:
             # короткий ответ в чат
             reply = confirm.replace("\n", " | ")
@@ -667,6 +698,8 @@ class PetWindow(QWidget):
 
         self._live2d: Optional[Live2DWidget] = None
         self._live2d_enabled = False
+        self._live2d_problem = ""
+        self._tts = TTSQueue(self.models_tts_dir)
 
         self._init_ui()
         self._init_tray()
@@ -775,9 +808,14 @@ class PetWindow(QWidget):
         # абсолютный или относительный к app_dir
         if not os.path.isabs(model_dir):
             model_dir = os.path.join(self.app_dir, model_dir)
-        if find_model3_json(model_dir):
-            return model_dir
-        return ""
+        problems = check_live2d_model(model_dir)
+        if problems:
+            # модель повреждена/неполная — показываем спрайт и объясняем почему
+            name = os.path.basename(os.path.normpath(model_dir))
+            self._live2d_problem = f"Live2D-модель «{name}» не открывается: {'; '.join(problems)}. Показываю обычный спрайт."
+            return ""
+        self._live2d_problem = ""
+        return model_dir
 
     def _setup_live2d(self, initial: bool = False):
         """Создаёт/переключает Live2D виджет в зависимости от настроек."""
@@ -992,7 +1030,10 @@ class PetWindow(QWidget):
 
     # --- поведение ---
     def _greet(self):
-        self.show_bubble("Привет! Я Мона. Двойной клик — открыть чат, ПКМ — меню.")
+        if self._live2d_problem and bool(self.cfg.get("live2d", "enabled", default=True)):
+            self.show_bubble(self._live2d_problem + " Другую модель можно выбрать в настройках.", seconds=15)
+        else:
+            self.show_bubble("Привет! Я Мона. Двойной клик — открыть чат, ПКМ — меню.")
         self.set_emotion("idle")
 
     def set_emotion(self, name: str, seconds: Optional[float] = None):
@@ -1022,15 +1063,23 @@ class PetWindow(QWidget):
             return
         sec = int(self.cfg.get("ui", "show_bubble_seconds", default=12)) if seconds is None else int(seconds)
         self.bubble.set_text(text)
-        # позиция: справа сверху от персонажа
-        pos = self.mapToGlobal(QPoint(self.width() - 10, -self.bubble.sizeHint().height() + 30))
-        # не уходить за левый край
-        screen = QApplication.primaryScreen().availableGeometry()
-        x = min(max(screen.left() + 10, pos.x()), screen.right() - self.bubble.width() - 10)
-        y = max(screen.top() + 10, pos.y())
-        self.bubble.move(x, y)
+        self._place_bubble()
         self.bubble.show()
         self._bubble_timer.start(max(2, sec) * 1000)
+
+    def _place_bubble(self):
+        """Облачко справа сверху от персонажа, в пределах экрана, где он стоит."""
+        geo = self.frameGeometry()
+        screen = QApplication.screenAt(geo.center()) or self.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        bw, bh = self.bubble.width(), self.bubble.height()
+        x = geo.right() - 10
+        if x + bw > area.right() - 10:  # справа не помещается — ставим слева
+            x = geo.left() - bw + 10
+        y = geo.top() - bh + 30
+        x = min(max(area.left() + 10, x), area.right() - bw - 10)
+        y = min(max(area.top() + 10, y), area.bottom() - bh - 10)
+        self.bubble.move(x, y)
 
     def show_reply(self, text: str, avatar_commands: Optional[list] = None):
         # показать в облачке (коротко) и озвучить
@@ -1064,20 +1113,14 @@ class PetWindow(QWidget):
         # движение рта во время озвучки (работает на любой Live2D-модели)
         if self._live2d_enabled and self._live2d:
             self._live2d.start_talking()
-        worker = TTSWorker(
-            to_say,
-            self.cfg,
-            self.models_tts_dir,
-            on_error=self.tts_error.emit,
-            on_done=self.tts_done.emit,
-        )
-        try:
-            worker.start()
-        except Exception:
-            self._tts_active = max(0, self._tts_active - 1)
-            if self._tts_active == 0 and self._live2d:
-                self._live2d.stop_talking()
-            raise
+        self._tts.say(to_say, self.cfg, on_error=self.tts_error.emit, on_done=self.tts_done.emit)
+
+    def is_speaking(self) -> bool:
+        return self._tts_active > 0
+
+    def stop_speaking(self):
+        """«Замолчи»: оборвать текущую фразу и очередь озвучки."""
+        self._tts.stop()
 
     def _show_tts_error_ui(self, msg: str):
         # вызывается уже в главном потоке через сигнал tts_error
@@ -1244,15 +1287,9 @@ class PetWindow(QWidget):
         except Exception:
             pass
 
-    def _schedule_reminders(self, text: str) -> str:
+    def _schedule_reminders(self, text: str, lenient: bool = False) -> str:
         """Разобрать просьбу «напомни ...» и запланировать задачи. Пустая строка — если не просили."""
-        tasks = parse_reminder_requests(text)
-        tasks = list(tasks) + [
-            t for t in parse_absolute_reminders(text) if t not in tasks
-        ]
-        simple = parse_simple_line(text)
-        if simple is not None and simple not in tasks:
-            tasks.append(simple)
+        tasks = parse_schedule(text, lenient=lenient)
         if not tasks:
             return ""
         lines = []
@@ -1260,7 +1297,8 @@ class PetWindow(QWidget):
         for t in tasks:
             fire_at = now + t.delay
             self._reminders.append([fire_at, t.text, False])
-            when = datetime.fromtimestamp(fire_at).strftime("%H:%M")
+            dt = datetime.fromtimestamp(fire_at)
+            when = dt.strftime("%H:%M") if dt.date() == datetime.now().date() else dt.strftime("%d.%m %H:%M")
             if t.delay > 0:
                 lines.append(f"• {when} (через {format_delay_ru(t.delay)}) — {t.text}")
             else:
@@ -1428,6 +1466,8 @@ class PetWindow(QWidget):
             self._chat_dialog._append("Вы", text)
         # напоминания типа «напомни через час, сходить в магазин...»
         confirm = self._schedule_reminders(text)
+        if not confirm and is_reminder_without_time(text):
+            confirm = REMINDER_NEED_TIME
         if confirm:
             self._voice_reply_local(confirm)
             return
@@ -1512,7 +1552,19 @@ class PetWindow(QWidget):
 
     # --- интернет-возможности (поиск, сайты, радио, фильмы) ---
     def handle_internet_command(self, text: str, source: str = "chat") -> bool:
-        """Выполнить локальную интернет-команду. True — команда распознана."""
+        """Выполнить локальную команду (интернет, радио, «замолчи»). True — распознана."""
+        if actions.is_stop_speaking_command(text):
+            self.stop_speaking()
+            if self._radio is not None and self._radio.is_playing():
+                self._radio.stop()
+            self.set_emotion("idle")
+            if self._chat_dialog is not None and self._chat_dialog.isVisible():
+                self._chat_dialog.status.setText("Молчу")
+            if source == "voice" and self._voice_mode:
+                QTimer.singleShot(300, self._voice_resume)
+            self.show_bubble("🤐", seconds=2)
+            return True
+
         cmd = actions.parse_local_command(text)
         if cmd is None:
             return False
@@ -1528,27 +1580,6 @@ class PetWindow(QWidget):
             self._apply_internet_enabled(enabled)
             self._internet_reply(
                 actions.reply_internet_on() if enabled else actions.reply_internet_off(),
-                source,
-            )
-            return True
-
-        # VPN bypass — переключаем состояние (не требует «включённого интернета»)
-        if cmd.kind == "vpn_bypass":
-            enabled = not actions.is_vpn_bypass_enabled(self.cfg)
-            result = actions.toggle_vpn_bypass(enabled)
-            actions.set_vpn_bypass_enabled(self.cfg, enabled)
-            # статус нужен для команды «статус vpn» — сохраняем результат
-            self.cfg.set(str(result.get("status", "")), "vpn_bypass", "status")
-            self.cfg.set(str(result.get("chosen_strategy", "")), "vpn_bypass", "chosen_strategy")
-            self.cfg.set(str(result.get("connected_to", "")), "vpn_bypass", "connected_to")
-            self.cfg.save()
-            self._internet_reply(
-                actions.reply_vpn_bypass_toggle(
-                    enabled,
-                    str(result.get("status", "")),
-                    str(result.get("chosen_strategy", "")),
-                    str(result.get("connected_to", "")),
-                ),
                 source,
             )
             return True
@@ -1738,8 +1769,7 @@ class PetWindow(QWidget):
         if self._dragging and (event.buttons() & Qt.LeftButton):
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             if self.bubble.isVisible():
-                # сдвинем облачко за персонажем
-                self.show_bubble(self.bubble.label.text(), seconds=int(self.cfg.get("ui", "show_bubble_seconds", default=12)))
+                self._place_bubble()  # облачко едет за персонажем
             event.accept()
         else:
             super().mouseMoveEvent(event)
@@ -1775,6 +1805,7 @@ class PetWindow(QWidget):
             else "🌐 Интернет: выключен — включить"
         )
         menu.addSeparator()
+        a_mute = menu.addAction("🔇 Замолчать") if self.is_speaking() else None
         a3 = menu.addAction("👋 Сказать что-нибудь")
         a4 = menu.addAction("🔊 Повторить последнюю реплику")
         a_tap = menu.addAction("✨ Анимация / тап по модели")
@@ -1803,6 +1834,8 @@ class PetWindow(QWidget):
             self.open_settings()
         elif chosen == a_net:
             self.toggle_internet()
+        elif a_mute is not None and chosen == a_mute:
+            self.stop_speaking()
         elif chosen == a3:
             self.say_random()
         elif chosen == a4:
@@ -1959,6 +1992,8 @@ class PetWindow(QWidget):
             self._search_worker.wait(2000)
         if self._radio is not None:
             self._radio.stop()
+        self.stop_voice_mode()
+        self._tts.stop()
         if self._live2d:
             self._live2d.stop_talking()
         self.cfg.set(int(self.x()), "ui", "start_x")

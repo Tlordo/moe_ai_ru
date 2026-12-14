@@ -81,6 +81,7 @@ _REQUEST_RE = re.compile(
     r"\b(напомни|напоминай|напоминание|напомнить|напомнишь|разбуди|разбудить|будильник|напомянуть|сообщи|предупреди|подскажи)\b",
     re.IGNORECASE,
 )
+_WAKE_RE = re.compile(r"\b(разбуди\w*|будильник\w*)\b", re.IGNORECASE)
 _INTENT_RE = re.compile(r"\b(надо|нужно|должен|должна|должно|не забудь|незабудь)\b", re.IGNORECASE)
 
 
@@ -270,34 +271,35 @@ def find_relative_times(text: str) -> List[Tuple[int, str, int]]:
     return out
 
 
-def parse_reminder_requests(text: str) -> List[ReminderTask]:
-    """Если текст просит напоминание/будильник — разобрать на задачи (delay, text)."""
+def _leading_text(source: str, pos: int) -> str:
+    """Текст перед позицией pos без слов-дат («сегодня/завтра/послезавтра»)."""
+    lead = source[:pos]
+    lead = re.sub(r"\b(?:послезавтра|завтра|сегодня)\b", " ", lead, flags=re.IGNORECASE)
+    return lead.strip(" ,.;:-\t\n")
+
+
+def parse_reminder_requests(text: str, lenient: bool = False) -> List[ReminderTask]:
+    """Если текст просит напоминание/будильник — разобрать на задачи (delay, text).
+
+    Без слов «напомни/разбуди/будильник» фраза считается напоминанием, только
+    если начинается со времени («через 20 минут чай»). Так обычные фразы в
+    чате («я приду через час») не превращаются в напоминания.
+    lenient=True (окно расписания) разрешает и «принять лекарство через 2 часа».
+    Фраза без указания времени напоминанием не считается — её получит нейросеть.
+    """
     source = (text or "").strip()
     if not source:
         return []
 
     matches = _collect_matches(source)
+    if not matches:
+        return []
     has_trigger = bool(_REQUEST_RE.search(source))
-
-    # Разрешаем относительные напоминания без слова "напомни",
-    # если явно есть "через ..." и это не вопрос.
     if not has_trigger:
-        if not matches:
-            return []
         if "?" in source:
             return []
-        has_trigger = True
-
-    if not matches:
-        # если есть абсолютное время — отдаём абсолютному парсеру
-        if find_absolute_times(source):
+        if not lenient and _leading_text(source, matches[0].start):
             return []
-        if not has_trigger:
-            return []
-        base = _clean(source)
-        if base:
-            return [ReminderTask(0, base)]
-        return []
 
     tasks: List[ReminderTask] = []
     seen = set()
@@ -412,7 +414,8 @@ def _resolve_absolute(hour: int, minute: int, day_part: Optional[str], now: date
     return target
 
 
-def find_absolute_times(text: str, day_offset: int = 0) -> List[Tuple[float, int, int]]:
+def find_absolute_times(text: str, day_offset: int = 0,
+                        allow_bare_hour: bool = False) -> List[Tuple[float, int, int]]:
     """Все абсолютные времена -> [(момент epoch, позиция_начала, позиция_конца)]."""
     out: List[Tuple[float, int, int]] = []
     src = text or ""
@@ -443,7 +446,7 @@ def find_absolute_times(text: str, day_offset: int = 0) -> List[Tuple[float, int
         dp = m.group(2)
         tail = m.group(0).lower()
         # "в 3 раза больше" — это не время: нужен маркер "час"/"утра"/"дня" и т.п.
-        if not (dp or "час" in tail):
+        if not (dp or "час" in tail or allow_bare_hour):
             continue
         if h > 23:
             continue
@@ -474,7 +477,7 @@ def find_absolute_times(text: str, day_offset: int = 0) -> List[Tuple[float, int
             continue
         dp = m.group(2)
         tail = m.group(0).lower()
-        if not (dp or "час" in tail):
+        if not (dp or "час" in tail or allow_bare_hour):
             # "в три раза больше" и подобное — не время, а количество
             continue
         target = _resolve_absolute(h, 0, dp, now, day_offset)
@@ -505,19 +508,24 @@ def find_absolute_times(text: str, day_offset: int = 0) -> List[Tuple[float, int
 
 def _day_offset_from_text(text: str) -> int:
     """Смещение даты из слов «сегодня/завтра/послезавтра» (в днях)."""
-    m = re.match(r"\s*(послезавтра|завтра|сегодня)\b", text or "", re.IGNORECASE)
+    m = re.search(r"\b(послезавтра|завтра|сегодня)\b", text or "", re.IGNORECASE)
     if not m:
         return 0
     return {"сегодня": 0, "завтра": 1, "послезавтра": 2}[m.group(1).lower()]
 
 
-def parse_absolute_reminders(text: str) -> List[ReminderTask]:
-    """Задачи по абсолютным часам (например «в 1:00 дня», «в семь утра»)."""
+def parse_absolute_reminders(text: str, force: bool = False) -> List[ReminderTask]:
+    """Задачи по абсолютным часам (например «в 1:00 дня», «в семь утра»).
+
+    force=True — фраза уже признана расписанием (в ней есть «через N минут»),
+    поэтому проверка на слова-триггеры не нужна.
+    """
     source = (text or "").strip()
     if not source:
         return []
     day_offset = _day_offset_from_text(source)
-    has_trigger = bool(_REQUEST_RE.search(source) or _INTENT_RE.search(source))
+    explicit_request = bool(_REQUEST_RE.search(source))
+    has_trigger = force or explicit_request or bool(_INTENT_RE.search(source))
     if not has_trigger:
         if "?" in source:
             return []
@@ -541,7 +549,8 @@ def parse_absolute_reminders(text: str) -> List[ReminderTask]:
         if len(source) > 160:
             return []
 
-    matches = find_absolute_times(source, day_offset)
+    # «напомни в 9 позвонить» — при явной просьбе «в 9» без слова «часов» тоже время
+    matches = find_absolute_times(source, day_offset, allow_bare_hour=explicit_request)
     if not matches:
         return []
     tasks: List[ReminderTask] = []
@@ -586,7 +595,7 @@ def parse_absolute_reminders(text: str) -> List[ReminderTask]:
                 around = around.replace(rm.text, " ")
             action = explicit or _clean(around)
         if not action and _REQUEST_RE.search(source):
-            action = explicit or "Напоминание"
+            action = explicit or ("Подъём! Пора вставать." if _WAKE_RE.search(source) else "Напоминание")
         if action and action.lower() not in seen:
             seen.add(action.lower())
             tasks.append(ReminderTask(delay, action))
@@ -659,3 +668,30 @@ def parse_simple_line(line: str) -> Optional[ReminderTask]:
             return None
         return ReminderTask(max(0, int(target.timestamp() - time.time())), action)
     return None
+
+
+def parse_schedule(text: str, lenient: bool = False) -> List[ReminderTask]:
+    """Все задачи из фразы: относительные («через час») и по часам («в 14:10»).
+
+    lenient=True — для окна расписания, где каждая строка заведомо задача.
+    """
+    rel = parse_reminder_requests(text, lenient=lenient)
+    tasks: List[ReminderTask] = list(rel)
+    for t in parse_absolute_reminders(text, force=bool(rel) or lenient):
+        if all(t.text.lower() != x.text.lower() for x in tasks):
+            tasks.append(t)
+    if not tasks and lenient:
+        simple = parse_simple_line(text)
+        if simple is not None:
+            tasks.append(simple)
+    tasks.sort(key=lambda t: t.delay)
+    return tasks
+
+
+_ASK_RE = re.compile(r"^\s*(?:пожалуйста[\s,]*)?(?:напомни|разбуди|поставь\s+будильник)\b", re.IGNORECASE)
+
+
+def is_reminder_without_time(text: str) -> bool:
+    """«Напомни купить хлеб» — просьба о напоминании, но без времени."""
+    src = (text or "").strip()
+    return bool(_ASK_RE.search(src)) and "?" not in src and not parse_schedule(src)

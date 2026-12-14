@@ -66,8 +66,11 @@
 
   function fitModel(){
     if(!model) return;
-    const w = app.renderer.width;
-    const h = app.renderer.height;
+    // Pixi подгоняет холст под окно с задержкой (в следующем кадре), поэтому
+    // сначала принудительно применяем текущий размер окна. app.screen — в CSS-пикселях.
+    try { app.resize(); } catch(e) {}
+    const w = app.screen.width;
+    const h = app.screen.height;
     if(!w || !h) return;
 
     // Сбросим трансформации для корректного измерения
@@ -124,7 +127,13 @@
     }
   }
 
-  window.addEventListener('resize', () => { fitModel(); });
+  // подгонка после изменения размера (с задержкой — размер окна может меняться плавно)
+  let refitTimer = null;
+  window.addEventListener('resize', () => {
+    fitModel();
+    clearTimeout(refitTimer);
+    refitTimer = setTimeout(fitModel, 150);
+  });
 
   // --- API for Python ---
   const EMOTION_ORDER = ['neutral','happy','surprised','sad','angry','shy','thinking','talk'];

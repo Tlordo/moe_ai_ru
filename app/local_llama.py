@@ -106,7 +106,7 @@ def _tail(path: str, lines: int = 30) -> str:
 
 def stop_local_server() -> None:
     """Остановить запущенный llama-server (вызывается при выходе)."""
-    global _proc, _log_file, _model_path, _root_url, _log_path
+    global _proc, _log_file, _model_path, _root_url
     with _lock:
         proc = _proc
         _proc = None

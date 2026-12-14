@@ -16,9 +16,7 @@ from PySide6.QtCore import QThread, Signal
 
 from .internet import (
     InternetError, RadioStation, SearchResult, find_station,
-    search_page_url, set_vpn_bypass_enabled, toggle_vpn_bypass,
-    get_vpn_status, is_vpn_bypass_enabled, web_search,
-    get_vpn_info, station_names_ru,
+    search_page_url, station_names_ru, web_search,
 )
 
 
@@ -108,6 +106,17 @@ def _site_url(target: str) -> str:
     return ""
 
 
+_STOP_SPEAKING_RE = re.compile(
+    r"^(?:мона[\s,]*)?(?:замолчи|замолкни|помолчи|тихо|хватит говорить|перестань говорить|"
+    r"стоп|не говори|заткнись|умолкни)(?:[\s,]*(?:пожалуйста|мона))*$"
+)
+
+
+def is_stop_speaking_command(text: str) -> bool:
+    """«Замолчи», «стоп», «хватит говорить» — оборвать озвучку."""
+    return bool(_STOP_SPEAKING_RE.match(_norm(text)))
+
+
 def parse_local_command(text: str) -> Optional[LocalCommand]:
     """Разобрать интернет-команду. None — если это обычная фраза для LLM."""
     t = _norm(text)
@@ -125,18 +134,6 @@ def parse_local_command(text: str) -> Optional[LocalCommand]:
     if re.search(rf"\b{_DISABLE_VERB}\b[^.!?]{{0,30}}\b{_INTERNET_WORD}\b", t) or \
             re.search(rf"\b{_INTERNET_WORD}\b[^.!?]{{0,20}}\b{_DISABLE_VERB}\b", t):
         return LocalCommand("internet_off")
-
-    # --- включить/выключить обход VPN ---
-    # без глагола/оборота «обход VPN» слово vpn в вопросе («что такое vpn?»)
-    # не должно превращаться в команду
-    if re.search(r"\b(?:vpn|vpnbypass|впн)\b", t) and re.search(
-        rf"\b(?:{_ENABLE_VERB}|{_DISABLE_VERB}|обход\w*|статус\w*|состояни\w*|"
-        rf"провер\w*|покаж\w*|включен\w*|выключен\w*)\b", t
-    ):
-        return LocalCommand("vpn_bypass")
-    if re.search(r"\b(?:vpn|впн)\s+bypass\b", t) or \
-            re.search(r"\bобход\w*\s+(?:vpn|впн)\b", t):
-        return LocalCommand("vpn_bypass")
 
     # --- включить интернет ---
     if re.search(rf"(?<!не )\b{_ENABLE_VERB}\b[^.!?]{{0,30}}\b{_INTERNET_WORD}\b", t) or \
@@ -245,30 +242,6 @@ def reply_internet_disabled() -> str:
         "Скажи «включи интернет» — и попробуем снова."
     )
 
-
-
-
-def reply_vpn_bypass_toggle(enabled: bool, status: str, strategy: str = "", connected: str = "") -> str:
-    """Текст ответа при включении/выключении VPN bypass."""
-    if enabled:
-        parts = ["Обход VPN включен"]
-        if strategy:
-            parts.append(f"стратегия: {strategy}")
-        if connected:
-            parts.append(f"подключено к: {connected}")
-        return ". ".join(parts) + ". Скажи «выключи vpnbypass», чтобы отключить."
-    else:
-        return "Обход VPN выключен. Скажи «включи vpnbypass», чтобы включить снова."
-
-
-def reply_vpn_bypass_status(status: str, chosen_strategy: str = "", connected_to: str = "") -> str:
-    """Текст ответа со статусом VPN bypass."""
-    parts = [f"Статус VPN bypass: {status}"]
-    if chosen_strategy:
-        parts.append(f"Выбрана стратегия: {chosen_strategy}")
-    if connected_to:
-        parts.append(f"Подключено к: {connected_to}")
-    return ". ".join(parts) + "."
 
 
 def reply_radio_stopped(was_playing: bool) -> str:

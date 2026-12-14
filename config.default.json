@@ -1,10 +1,10 @@
 {
   "llm": {
-    "mode": "api",
+    "mode": "local",
     "base_url": "http://127.0.0.1:11434/v1",
     "api_key": "",
     "model": "llama3.1:8b",
-    "local_model": "",
+    "local_model": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
     "temperature": 0.7,
     "max_tokens": 512,
     "timeout_sec": 120,
@@ -12,17 +12,18 @@
   },
   "tts": {
     "enabled": true,
-    "engine": "sapi",
+    "engine": "piper",
     "sapi_voice": "",
     "sapi_rate": 2,
     "sapi_volume": 100,
-    "piper_model": "",
+    "piper_model": "piper/ru_RU-irina-medium.onnx",
     "piper_exe": "",
     "silero_model": "silero_ru",
     "silero_speaker": "xenia",
     "silero_sample_rate": 48000,
     "external_url": "http://127.0.0.1:5002/api/tts",
-    "external_voice": ""
+    "external_voice": "",
+    "piper_pitch": 1.0
   },
   "ui": {
     "always_on_top": true,
@@ -49,13 +50,6 @@
     "radio_volume": 70,
     "radio_station": "Европа Плюс"
   },
-  "vpn_bypass": {
-    "enabled": false,
-    "strategy": "auto",
-    "status": "не активировано",
-    "chosen_strategy": "",
-    "connected_to": ""
-  },
   "avatar": {
     "model_control": true,
     "emotion_seconds": 12,
@@ -63,10 +57,10 @@
   },
   "app": {
     "name": "Моё-АИ (RU)",
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
   "live2d": {
     "enabled": true,
-    "model_dir": "models/live2d/Hiyori"
+    "model_dir": "models/live2d/mao 1"
   }
 }

@@ -13,7 +13,7 @@ import os
 import threading
 import time
 import zipfile
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List
 
 import requests
 from PySide6.QtCore import QThread, Signal

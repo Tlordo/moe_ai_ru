@@ -29,8 +29,8 @@
     "always_on_top": true,
     "sprite_size": 220,
     "bubble_width": 320,
-    "start_x": 1382,
-    "start_y": 248,
+    "start_x": 1661,
+    "start_y": 708,
     "show_bubble_seconds": 12,
     "zoom": 1.863
   },
@@ -58,13 +58,6 @@
   "app": {
     "name": "Моё-АИ (RU)",
     "version": "2.1.0"
-  },
-  "vpn_bypass": {
-    "enabled": false,
-    "strategy": "auto",
-    "status": "правила сброшены",
-    "chosen_strategy": "",
-    "connected_to": ""
   },
   "live2d": {
     "enabled": true,

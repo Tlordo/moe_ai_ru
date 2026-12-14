@@ -6,12 +6,11 @@ from __future__ import annotations
 import json
 import os
 import threading
-from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
-from PySide6.QtCore import Qt, QUrl, QTimer
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel
 
 try:
@@ -23,45 +22,74 @@ except Exception:
     QWebEngineSettings = None  # type: ignore
     _WEBENGINE_OK = False
 
-# --- локальный HTTP-сервер (чтобы WebEngine мог грузить model3.json/текстуры без file:// XHR ограничений) ---
+# --- локальный HTTP-сервер ---
+# WebEngine не даёт странице с file:// делать XHR/fetch к model3.json и текстурам,
+# поэтому viewer и модель отдаются через HTTP на 127.0.0.1. Сервер раздаёт ТОЛЬКО
+# две папки: /web/ — сам viewer (app/web) и /model/ — папку выбранной модели.
+# Остальные файлы программы (config.json с ключами API, история) недоступны.
 _SERVER_LOCK = threading.Lock()
 _SERVER: Optional[ThreadingHTTPServer] = None
 _SERVER_PORT: Optional[int] = None
-_SERVER_ROOT: Optional[str] = None
+_ROOTS: dict = {}  # префикс URL -> абсолютная папка
+_WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
-def _ensure_local_server(root_dir: str) -> int:
-    """Запускает (один раз) локальный HTTP-сервер на 127.0.0.1, отдающий файлы из root_dir."""
-    global _SERVER, _SERVER_PORT, _SERVER_ROOT
-    root_dir = os.path.abspath(root_dir)
+class _ScopedHandler(SimpleHTTPRequestHandler):
+    """Отдаёт файлы только из зарегистрированных папок, без листинга каталогов."""
+
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
+
+    def translate_path(self, path):
+        from urllib.parse import unquote, urlsplit
+        rel = unquote(urlsplit(path).path).lstrip("/")
+        prefix, _, rest = rel.partition("/")
+        with _SERVER_LOCK:
+            root = _ROOTS.get(prefix)
+        if not root:
+            return ""
+        full = os.path.abspath(os.path.join(root, *[p for p in rest.split("/") if p]))
+        # защита от выхода за пределы папки (../)
+        if os.path.normcase(full) != os.path.normcase(root) and \
+                not os.path.normcase(full).startswith(os.path.normcase(root) + os.sep):
+            return ""
+        return full
+
+    def send_head(self):
+        if not self.translate_path(self.path):
+            self.send_error(404)
+            return None
+        return super().send_head()
+
+
+def _ensure_local_server() -> int:
+    """Запускает (один раз) локальный HTTP-сервер на 127.0.0.1."""
+    global _SERVER, _SERVER_PORT
     with _SERVER_LOCK:
-        if _SERVER is not None and _SERVER_PORT is not None and _SERVER_ROOT == root_dir:
+        if _SERVER is not None and _SERVER_PORT is not None:
             return _SERVER_PORT
-        # если уже был сервер, но для другого root — остановим
-        if _SERVER is not None:
-            try:
-                _SERVER.shutdown()
-                _SERVER.server_close()  # иначе слушающий сокет остаётся открытым
-            except Exception:
-                pass
-            _SERVER = None
-            _SERVER_PORT = None
-            _SERVER_ROOT = None
-
-        class _QuietHandler(SimpleHTTPRequestHandler):
-            def log_message(self, format, *args):  # noqa: A002
-                pass
-
-        handler = partial(_QuietHandler, directory=root_dir)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        _ROOTS["web"] = os.path.abspath(_WEB_DIR)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _ScopedHandler)
         httpd.daemon_threads = True
         port = int(httpd.server_address[1])
         t = threading.Thread(target=httpd.serve_forever, name="moeai-live2d-http", daemon=True)
         t.start()
         _SERVER = httpd
         _SERVER_PORT = port
-        _SERVER_ROOT = root_dir
         return port
+
+
+def _serve_model_dir(model_dir: str) -> None:
+    with _SERVER_LOCK:
+        _ROOTS["model"] = os.path.abspath(model_dir)
 
 
 def webengine_available() -> bool:
@@ -100,6 +128,37 @@ def is_encrypted_live2d_model(model_dir: str) -> bool:
     if b.lstrip().startswith((b'{', b'[')):
         return False
     return True
+
+
+def check_live2d_model(model_dir: str) -> List[str]:
+    """Проверить, что модель можно открыть. Пустой список — всё в порядке.
+
+    Критичные файлы — model3.json, .moc3 и текстуры: без них модель не загрузится.
+    Отсутствие движений/выражений/физики не мешает показу, поэтому не считается ошибкой.
+    """
+    model_json = find_model3_json(model_dir)
+    if not model_json:
+        return ["нет файла *.model3.json"]
+    if is_encrypted_live2d_model(model_dir):
+        return ["модель зашифрована"]
+    try:
+        with open(model_json, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        refs = data.get("FileReferences") or {}
+    except Exception as e:
+        return [f"model3.json повреждён: {e}"]
+    base = os.path.dirname(model_json)
+    problems: List[str] = []
+    moc = str(refs.get("Moc") or "")
+    if not moc:
+        problems.append("в model3.json не указан .moc3")
+    elif not os.path.isfile(os.path.join(base, moc)):
+        problems.append(f"нет файла {moc}")
+    textures = [str(t) for t in (refs.get("Textures") or [])]
+    missing = [t for t in textures if not os.path.isfile(os.path.join(base, t))]
+    if missing:
+        problems.append("нет текстур: " + ", ".join(missing[:3]) + ("…" if len(missing) > 3 else ""))
+    return problems
 
 
 def list_live2d_models(models_root: str) -> list[str]:
@@ -202,50 +261,31 @@ class Live2DWidget(QWidget):
         self._fallback.hide()
         self._view.show()
 
-        app_dir = Path(__file__).resolve().parent.parent  # .../moe_ai_ru
-        html = Path(__file__).resolve().parent / "web" / "live2d.html"
+        html = Path(_WEB_DIR) / "live2d.html"
         if not html.exists():
             self._fallback.setText(f"Не найден viewer: {html}")
             self._fallback.show()
+            self._view.hide()
             return
 
-        # ВАЖНО: грузим через локальный HTTP-сервер, а не file://.
-        # Иначе Chromium/WebEngine блокирует XHR/fetch к model3.json (Network error).
         try:
-            port = _ensure_local_server(str(app_dir))
+            port = _ensure_local_server()
         except Exception as e:
-            # fallback на file:// (может не сработать для XHR, но лучше чем ничего)
-            model_url = QUrl.fromLocalFile(os.path.abspath(model_json)).toString()
-            url = QUrl.fromLocalFile(str(html))
-            from PySide6.QtCore import QUrlQuery
-            q = QUrlQuery()
-            q.addQueryItem("model", model_url)
-            url.setQuery(q)
-            self._view.setUrl(url)
+            self._fallback.setText(f"Не удалось запустить локальный сервер Live2D:\n{e}")
+            self._fallback.show()
+            self._view.hide()
             return
 
-        def to_http_url(abs_path: str) -> str:
-            abs_path = os.path.abspath(abs_path)
-            try:
-                rel = os.path.relpath(abs_path, str(app_dir))
-            except Exception:
-                rel = abs_path
-            rel = rel.replace(os.sep, "/")
-            # если модель вне app_dir — fallback на file://
-            if rel.startswith(".."):
-                return QUrl.fromLocalFile(abs_path).toString()
-            from urllib.parse import quote
-            rel_enc = "/".join(quote(part) for part in rel.split("/"))
-            return f"http://127.0.0.1:{port}/{rel_enc}"
+        from urllib.parse import quote
+        model_dir = os.path.dirname(os.path.abspath(model_json))
+        _serve_model_dir(model_dir)
+        model_url = f"http://127.0.0.1:{port}/model/{quote(os.path.basename(model_json))}"
 
-        model_url = to_http_url(model_json)
-        viewer_url = to_http_url(str(html))
-
-        # Передаём model как base64url, чтобы избежать проблем с #, пробелами и двойным decode.
+        # model передаём как base64url, чтобы не было проблем с #, пробелами и двойным decode
         import base64
-        model_b64 = base64.urlsafe_b64encode(model_url.encode("utf-8")).decode("ascii")
         from PySide6.QtCore import QUrlQuery
-        url = QUrl(viewer_url)
+        model_b64 = base64.urlsafe_b64encode(model_url.encode("utf-8")).decode("ascii")
+        url = QUrl(f"http://127.0.0.1:{port}/web/live2d.html")
         q = QUrlQuery()
         q.addQueryItem("model_b64", model_b64)
         url.setQuery(q)

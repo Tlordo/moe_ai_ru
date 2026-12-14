@@ -8,6 +8,8 @@ import os
 from copy import deepcopy
 from typing import Any, Dict
 
+APP_VERSION = "2.2.0"
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "llm": {
         # Режим: "api" (OpenAI-compatible сервер) или "local" (модель из папки models/llm)
@@ -46,6 +48,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # Для external: URL HTTP TTS (ожидается POST/GET, см. README)
         "external_url": "http://127.0.0.1:5002/api/tts",
         "external_voice": "",
+        # Тон голоса Piper: 1.0 — обычный, 1.15 — моложе, 1.3 — «аниме»
+        "piper_pitch": 1.0,
     },
     "ui": {
         "always_on_top": True,
@@ -89,9 +93,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # Разрешить модели физически перемещать персонажа по экрану
         "allow_movement": True,
     },
+    "live2d": {
+        # Live2D-модель вместо спрайта (нужен PySide6-WebEngine)
+        "enabled": True,
+        # Папка модели относительно папки программы (или абсолютный путь)
+        "model_dir": "models/live2d/mao 1",
+    },
     "app": {
         "name": "Моё-АИ (RU)",
-        "version": "2.0.0",
+        "version": APP_VERSION,
     },
 }
 
@@ -106,22 +116,57 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return out
 
 
+_OBSOLETE_SECTIONS = ("vpn_bypass",)
+
+
 class Config:
     def __init__(self, path: str):
         self.path = path
         self.data: Dict[str, Any] = deepcopy(DEFAULT_CONFIG)
+        # Сообщение для пользователя, если config.json был повреждён
+        self.load_warning = ""
+
+    @staticmethod
+    def _read_json(path: str) -> Dict[str, Any]:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            raise ValueError("ожидался JSON-объект")
+        return raw
 
     def load(self) -> "Config":
+        base = deepcopy(DEFAULT_CONFIG)
+        # шаблон рядом с config.json (config.default.json) задаёт значения по умолчанию
+        template = os.path.join(os.path.dirname(os.path.abspath(self.path)), "config.default.json")
+        if os.path.isfile(template):
+            try:
+                base = _deep_merge(base, self._read_json(template))
+            except Exception:
+                pass
+
         if os.path.exists(self.path):
             try:
-                with open(self.path, "r", encoding="utf-8") as f:
-                    raw = json.load(f)
-                if isinstance(raw, dict):
-                    self.data = _deep_merge(DEFAULT_CONFIG, raw)
-            except Exception:
-                self.data = deepcopy(DEFAULT_CONFIG)
+                self.data = _deep_merge(base, self._read_json(self.path))
+            except Exception as e:
+                # не затираем испорченный файл молча: сохраняем копию для ручного восстановления
+                backup = self.path + ".broken"
+                try:
+                    os.replace(self.path, backup)
+                except OSError:
+                    backup = ""
+                self.data = base
+                self.load_warning = (
+                    f"Файл настроек повреждён ({e}). Загружены настройки по умолчанию"
+                    + (f", старый файл сохранён как {os.path.basename(backup)}." if backup else ".")
+                )
+                self.save()
         else:
+            self.data = base
             self.save()
+
+        for key in _OBSOLETE_SECTIONS:
+            self.data.pop(key, None)
+        self.data.setdefault("app", {})["version"] = APP_VERSION
         return self
 
     def save(self) -> None:

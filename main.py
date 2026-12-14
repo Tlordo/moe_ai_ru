@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""Моё-АИ (RU) — десктоп-компаньон с LLM и TTS.
+"""Моё-АИ (RU) — десктоп-компаньон с LLM, озвучкой и Live2D.
 
-Запуск:
-    python main.py
-или:
-    D:\ii2\_tmp\py\python.exe D:\ii2\moe_ai_ru\main.py
+Запуск: run.cmd (без консоли) или run_debug.cmd (с журналом).
+Зависимости ставит install.cmd в папки python\\ и lib\\ рядом с программой.
 
-Все данные/кэш/временные файлы направляются в папку проекта (D:\ii2\moe_ai_ru\data).
+Все данные, кэш и временные файлы хранятся в папке программы (data\\).
 """
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import sys
+import time
+import traceback
 
-# --- жёсткая изоляция на папку проекта (без записи на C:) ---
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(APP_DIR, "data")
 CACHE_DIR = os.path.join(DATA_DIR, "cache")
 TMP_DIR = os.path.join(DATA_DIR, "tmp")
+LOG_DIR = os.path.join(DATA_DIR, "logs")
 APPDATA_DIR = os.path.join(DATA_DIR, "appdata")
 LOCALAPPDATA_DIR = os.path.join(DATA_DIR, "appdata_local")
-for _p in (CACHE_DIR, TMP_DIR, APPDATA_DIR, LOCALAPPDATA_DIR):
+for _p in (CACHE_DIR, TMP_DIR, LOG_DIR, APPDATA_DIR, LOCALAPPDATA_DIR):
     os.makedirs(_p, exist_ok=True)
 
+# --- портативный режим: кэш и временные файлы — только внутри папки программы ---
 os.environ["TMP"] = TMP_DIR
 os.environ["TEMP"] = TMP_DIR
 os.environ["TMPDIR"] = TMP_DIR
@@ -35,56 +38,147 @@ os.environ["LOCALAPPDATA"] = LOCALAPPDATA_DIR
 os.environ["HOME"] = DATA_DIR
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 
-# Локальные зависимости: ищем в нескольких местах (portable-режим)
-for _lib in (
-    os.path.join(APP_DIR, "lib"),
-    os.path.join(os.path.dirname(APP_DIR), "moe_app", "lib"),
-    os.path.join(os.path.dirname(APP_DIR), "lib"),
-    r"D:\ii2\moe_app\lib",
-    r"D:\ii2\moe_ai_ru\lib",
-):
-    if os.path.isdir(_lib) and _lib not in sys.path:
-        sys.path.insert(0, _lib)
+# библиотеки из lib\ (их ставит install.cmd)
+_LIB = os.path.join(APP_DIR, "lib")
+if os.path.isdir(_LIB) and _LIB not in sys.path:
+    sys.path.insert(0, _LIB)
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
-from PySide6.QtGui import QFont  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+LOG_PATH = os.path.join(LOG_DIR, "app.log")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    handlers=[logging.FileHandler(LOG_PATH, mode="w", encoding="utf-8")],
+)
+log = logging.getLogger("moeai")
+
+
+def _fatal(message: str) -> None:
+    """Показать ошибку запуска даже без консоли (pythonw)."""
+    log.error(message)
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, "Моё-АИ (RU) — ошибка", 0x10)
+    except Exception:
+        print(message, file=sys.stderr)
+
+
+try:
+    from PySide6.QtCore import Qt  # noqa: E402
+    from PySide6.QtGui import QFont  # noqa: E402
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
+    from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+except Exception as _e:  # нет зависимостей
+    _fatal(
+        "Не найдены библиотеки программы (PySide6).\n\n"
+        "Запустите install.cmd в папке программы — он скачает всё необходимое.\n\n"
+        f"Подробности: {_e}"
+    )
+    raise SystemExit(1)
 
 from app.config import Config  # noqa: E402
+from app.local_llama import stop_local_server  # noqa: E402
 from app.memory import MemoryStore  # noqa: E402
 from app.pet_window import PetWindow  # noqa: E402
-from app.local_llama import stop_local_server  # noqa: E402
+
+# имя «замка» одной копии; hash() в Python случайный между запусками, поэтому md5
+_INSTANCE_KEY = "MoeAI-RU-" + hashlib.md5(os.path.normcase(APP_DIR).encode("utf-8")).hexdigest()[:12]
+
+
+def _cleanup_tmp(max_age_sec: float = 24 * 3600) -> None:
+    """Удалить старые временные файлы озвучки и скачиваний."""
+    now = time.time()
+    try:
+        names = os.listdir(TMP_DIR)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(TMP_DIR, name)
+        try:
+            if os.path.isfile(path) and now - os.path.getmtime(path) > max_age_sec:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def _notify_running_instance() -> bool:
+    """Если программа уже запущена — попросить её показаться. True — уже запущена."""
+    sock = QLocalSocket()
+    sock.connectToServer(_INSTANCE_KEY)
+    if sock.waitForConnected(300):
+        sock.write(b"show")
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
+def _install_excepthook(app: QApplication) -> None:
+    shown = {"busy": False}
+
+    def hook(exc_type, exc, tb):
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        log.error("Необработанная ошибка:\n%s", text)
+        if shown["busy"]:
+            return
+        shown["busy"] = True
+        try:
+            QMessageBox.warning(
+                None, "Моё-АИ (RU) — ошибка",
+                f"Произошла ошибка: {exc}\n\nПрограмма продолжит работу. "
+                f"Подробности записаны в журнал:\n{LOG_PATH}",
+            )
+        finally:
+            shown["busy"] = False
+
+    sys.excepthook = hook
 
 
 def main() -> int:
-    # Нужно для QtWebEngine (Live2D рендер)
-    try:
-        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-    except Exception:
-        pass
+    # нужно для QtWebEngine (рендер Live2D)
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
     app.setApplicationName("MoeAI-RU")
     app.setOrganizationName("MoeAI-RU")
     app.setQuitOnLastWindowClosed(False)  # живём в трее
+    app.setFont(QFont("Segoe UI", 10))
 
-    font = QFont("Segoe UI", 10)
-    app.setFont(font)
+    if _notify_running_instance():
+        log.info("Программа уже запущена — показываю существующее окно.")
+        return 0
+    QLocalServer.removeServer(_INSTANCE_KEY)
+    server = QLocalServer()
+    server.listen(_INSTANCE_KEY)
 
-    config_path = os.path.join(APP_DIR, "config.json")
-    cfg = Config(config_path).load()
+    _install_excepthook(app)
+    _cleanup_tmp()
 
+    cfg = Config(os.path.join(APP_DIR, "config.json")).load()
     db_path = os.path.join(APP_DIR, str(cfg.get("memory", "db_file", default="data/history.sqlite3")))
     memory = MemoryStore(db_path)
 
-    assets_dir = os.path.join(APP_DIR, "assets")
-    window = PetWindow(cfg=cfg, memory=memory, assets_dir=assets_dir, app_dir=APP_DIR, app=app)
+    window = PetWindow(cfg=cfg, memory=memory, assets_dir=os.path.join(APP_DIR, "assets"),
+                       app_dir=APP_DIR, app=app)
     window.show()
+    if cfg.load_warning:
+        QMessageBox.warning(window, "Моё-АИ (RU)", cfg.load_warning)
 
-    code = app.exec()
-    stop_local_server()
-    return code
+    def _on_second_instance():
+        conn = server.nextPendingConnection()
+        if conn is not None:
+            conn.deleteLater()
+        window.show()
+        window.raise_()
+        window.show_bubble("Я уже здесь!", seconds=4)
+
+    server.newConnection.connect(_on_second_instance)
+    log.info("Запуск: Python %s, папка %s", sys.version.split()[0], APP_DIR)
+
+    try:
+        return app.exec()
+    finally:
+        stop_local_server()
 
 
 if __name__ == "__main__":
