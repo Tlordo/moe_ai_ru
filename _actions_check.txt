@@ -1,0 +1,2 @@
+Line 258 of actions.py has syntax error. 
+Let me check the file structure.

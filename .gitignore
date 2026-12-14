@@ -1,0 +1,8 @@
+lib/
+python/
+models/
+tools/llama/
+data/
+__pycache__/
+*.pyc
+_tmp/

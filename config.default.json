@@ -1,0 +1,72 @@
+{
+  "llm": {
+    "mode": "api",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "",
+    "model": "llama3.1:8b",
+    "local_model": "",
+    "temperature": 0.7,
+    "max_tokens": 512,
+    "timeout_sec": 120,
+    "system_prompt": "Ты — дружелюбная виртуальная собеседница по имени Мона. Отвечай по-русски, кратко и тепло. Поддерживай разговор, помни контекст беседы. Если не знаешь ответ — честно скажи об этом."
+  },
+  "tts": {
+    "enabled": true,
+    "engine": "sapi",
+    "sapi_voice": "",
+    "sapi_rate": 2,
+    "sapi_volume": 100,
+    "piper_model": "",
+    "piper_exe": "",
+    "silero_model": "silero_ru",
+    "silero_speaker": "xenia",
+    "silero_sample_rate": 48000,
+    "external_url": "http://127.0.0.1:5002/api/tts",
+    "external_voice": ""
+  },
+  "ui": {
+    "always_on_top": true,
+    "sprite_size": 220,
+    "bubble_width": 320,
+    "start_x": 200,
+    "start_y": 200,
+    "show_bubble_seconds": 12,
+    "zoom": 1.0
+  },
+  "memory": {
+    "max_history_messages": 40,
+    "max_context_messages": 20,
+    "db_file": "data/history.sqlite3"
+  },
+  "voice": {
+    "idle_timeout_sec": 120
+  },
+  "internet": {
+    "enabled": true,
+    "search_engine": "yandex",
+    "max_results": 5,
+    "open_browser": true,
+    "radio_volume": 70,
+    "radio_station": "Европа Плюс"
+  },
+  "vpn_bypass": {
+    "enabled": false,
+    "strategy": "auto",
+    "status": "не активировано",
+    "chosen_strategy": "",
+    "connected_to": ""
+  },
+  "avatar": {
+    "model_control": true,
+    "emotion_seconds": 12,
+    "allow_movement": true
+  },
+  "app": {
+    "name": "Моё-АИ (RU)",
+    "version": "2.1.0"
+  },
+  "live2d": {
+    "enabled": true,
+    "model_dir": "models/live2d/Hiyori"
+  }
+}
